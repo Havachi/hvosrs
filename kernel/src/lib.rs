@@ -57,7 +57,7 @@ fn panic(info: &core::panic::PanicInfo) -> ! {
 #[macro_export]
 macro_rules! kprint {
 	($($arg:tt)*) => {
-		$crate::drivers::console::_console_print(format_args!($($arg)*));
+		$crate::drivers::display::_console_print(format_args!($($arg)*));
 	};
 }
 
@@ -89,7 +89,6 @@ macro_rules! kerror {
 #[macro_export]
 macro_rules! kpanic {
 	($($arg:tt)*) => {
-		#[allow(unreachable_code)]
 		$crate::debug::_kpanic(format_args!($($arg)*))
 	};
 }

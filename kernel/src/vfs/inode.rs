@@ -1,7 +1,7 @@
 use core::{fmt::{Debug, Display}, sync::atomic::AtomicU64};
 
 use alloc::{sync::Arc, vec::Vec};
-use crate::{errno::KernelErrors, vfs::{InodeId, Stat, dentry::{VfsDentry, VfsDirent}, superblock::Statfs}};
+use crate::{errno::KernelErrors, scheduler::process::BlockedBy::Child, vfs::{InodeId, Stat, dentry::{VfsDentry, VfsDirent}, superblock::Statfs}};
 
 //Start at one because 0 is root
 pub static NEXT_INO: AtomicU64 = AtomicU64::new(1);
@@ -18,7 +18,7 @@ pub enum VfsInodeType {
 	Socket = 12,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, PartialOrd, Ord)]
 pub struct DeviceId {
 	pub major: u16,
 	pub minor: u16,
@@ -49,6 +49,10 @@ pub trait Inode: Send + Sync + Debug {
 	fn stat(&self) -> Result<Stat, KernelErrors>;
 	fn dev_id(&self) -> Option<DeviceId> {
 		None
+	}
+	fn insert_child(self: Arc<Self>, name: &str, child:Arc<dyn Inode>) -> Result<(), KernelErrors>{
+		let _ = (name, child);
+		Err(KernelErrors::ENOSYS)
 	}
 }
 

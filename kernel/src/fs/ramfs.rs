@@ -45,6 +45,7 @@ impl Superblock for RamfsSuperblock {
 			free_inodes: 0
 		})
 	}
+	fn as_any(&self) -> &dyn core::any::Any {self}
 }
 
 #[derive(Debug)]

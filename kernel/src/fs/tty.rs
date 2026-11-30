@@ -1,6 +1,6 @@
 use alloc::sync::Arc;
 
-use crate::{drivers::{console::{self}, io::getchar}, errno::KernelErrors, fs::devtmpfs::makedev, vfs::{self, InodeId, file::S_IFCHR, inode::Inode}};
+use crate::{drivers::{display, io::getchar}, errno::KernelErrors, fs::devtmpfs::makedev, vfs::{self, InodeId, file::S_IFCHR, inode::Inode}};
 
 
 #[derive(Debug)]
@@ -36,9 +36,9 @@ impl Inode for TtyInode {
 
 	fn write_at(self: alloc::sync::Arc<Self>, _: u64, buf: &[u8]) -> Result<usize, crate::errno::KernelErrors> {
 		if self.stderr {
-			console::_console_eprint(format_args!("{}", str::from_utf8(&buf).unwrap_or("<invalid utf8>")));
+			display::_console_eprint(format_args!("{}", str::from_utf8(&buf).unwrap_or("<invalid utf8>")));
 		} else {
-			console::write_bytes(buf);
+			display::write_bytes(buf);
 		}
 		Ok(buf.len())
 	}

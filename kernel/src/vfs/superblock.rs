@@ -21,5 +21,6 @@ pub trait Superblock: Send + Sync {
 	fn unmount(&self) -> Result<(), KernelErrors> {
 		self.sync()
 	}
+	fn as_any(&self) -> &dyn core::any::Any;
 }
 

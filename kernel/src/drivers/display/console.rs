@@ -4,15 +4,17 @@ use embedded_graphics::{draw_target::DrawTarget, geometry::Point, pixelcolor::{R
 use lazyinit::LazyInit;
 use spin::Mutex;
 
-use crate::{drivers::display::KernelDisplay, klog};
+use super::display::KernelDisplay;
+use crate::{drivers::display::{FBDEV, fbdev::FbDevice}, klog};
 
 pub static KONSOLE: Mutex<lazyinit::LazyInit<KernelConsole>> = Mutex::new(LazyInit::new()); 
 
 
-pub fn init(fb: &limine::framebuffer::Framebuffer) {
+pub fn init(fbdev: &FbDevice) {
 	KONSOLE.lock().call_once(|| {
-		KernelConsole::new(fb)
+		KernelConsole::new(fbdev)
 	});
+	fbdev.flush();
 	klog!("kernel console init done")
 }
 
@@ -38,11 +40,9 @@ pub struct KernelConsole{
 }
 
 impl KernelConsole {
-	pub fn new(limine_fb: &limine::framebuffer::Framebuffer) -> Self {
-		let screen_width = limine_fb.width;
-		let screen_height = limine_fb.height;
+	pub fn new(fbdev: &FbDevice) -> Self {
 		let mut kc = Self {
-			output: KernelDisplay::from(limine_fb),
+			output: fbdev.back_display(),
 			col: 1,
 			line: 1,
 			max_col: 0,
@@ -55,10 +55,12 @@ impl KernelConsole {
 			default_bg: Rgb888::BLACK,
 		};
 		let char_size = kc.output.character_size();
-		let max_col = screen_width / char_size.width as u64;
-		let max_lines = (screen_height / char_size.height as u64) -2;
-		kc.max_col = max_col;
-		kc.max_lines = max_lines;
+		let info = fbdev.info();
+
+		let max_col = info.width / char_size.width;
+		let max_lines = (info.height / char_size.height) -2;
+		kc.max_col = max_col as u64;
+		kc.max_lines = max_lines as u64;
 		kc
 	}
 
@@ -278,6 +280,8 @@ pub fn _console_print(args: fmt::Arguments) {
 	x86_64::instructions::interrupts::without_interrupts(|| {
 		let mut l = KONSOLE.lock();
 		let _ = l.write_fmt(args);
+		drop(l);
+		FBDEV.lock().flush();
 	});
 }
 
@@ -287,6 +291,8 @@ pub fn _console_eprint(args: fmt::Arguments) {
 		let mut l = KONSOLE.lock();
 		let args = format_args!("\x1b[31m{}\x1b[0m", args);
 		let _ = l.write_fmt(args);
+		drop(l);
+		FBDEV.lock().flush();
 	});
 }
 
@@ -297,6 +303,7 @@ pub fn write_bytes(data: &[u8]) {
 		konsole.write_char(b);
 		crate::drivers::serial::write_byte(b);
 	}
+	FBDEV.lock().flush();
 }
 
 fn vga_color(index: usize, bright: bool) -> Rgb888 {

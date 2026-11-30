@@ -3,9 +3,10 @@ use core::sync::atomic::{AtomicU64, AtomicUsize};
 use alloc::{boxed::Box, collections::BTreeMap, string::String, sync::{Arc, Weak}, vec::Vec};
 use spin::Mutex;
 
-use crate::{drivers::block::DEV_MGR, errno::KernelErrors::{self, EEXIST, EINVAL, ENODEV, ENOTDIR}, fs::dirent::DirentTypes, klog, memory::PAGE_SIZE, vfs::{InodeId, Stat, dentry::{VfsDentry, VfsDirent, try_push_dirent}, file::{S_IFBLK, S_IFCHR, S_IFDIR, S_IFREG}, filesystem::{FST_REG, VfsFilesystem, vfs_register_filesystem}, inode::{DeviceId, Inode, VfsInodeType}, mode_to_type, superblock::{Statfs, Superblock}}};
+use crate::{drivers::block::DEV_MGR, errno::KernelErrors::{self, EEXIST, EINVAL, ENODEV, ENOTDIR}, fs::{dirent::DirentTypes, ext2::inode}, klog, memory::PAGE_SIZE, vfs::{InodeId, Stat, dentry::{VfsDentry, VfsDirent, try_push_dirent}, file::{S_IFBLK, S_IFCHR, S_IFDIR, S_IFREG}, filesystem::{FST_REG, VfsFilesystem, vfs_register_filesystem}, inode::{DeviceId, Inode, VfsInodeType}, mode_to_type, superblock::{Statfs, Superblock}}};
 
 pub const DEVTMPFS_NAME: [u8; 16] = *b"devtmpfs\0\0\0\0\0\0\0\0";
+pub static CHAR_DEVICES: Mutex<DeviceRegistry> = Mutex::new(DeviceRegistry::new());
 
 pub type DevDir = BTreeMap<Box<str>, Arc<dyn Inode>>;
 
@@ -26,6 +27,8 @@ impl DevtmpfsSuperblock {
 	pub fn alloc_inode_id(&self) -> InodeId {
 		self.next_ino.fetch_add(1, core::sync::atomic::Ordering::Relaxed)
 	}
+
+
 }
 
 impl Superblock for DevtmpfsSuperblock {
@@ -42,6 +45,7 @@ impl Superblock for DevtmpfsSuperblock {
 			free_inodes: 0
 		})
 	}
+	fn as_any(&self) -> &dyn core::any::Any {self}
 }
 
 #[derive(Debug)]
@@ -99,6 +103,26 @@ impl DevInode {
 				sb
 			}
 		)
+	}
+
+	pub fn insert_child(
+		self: Arc<Self>,
+		name: &str,
+		child: Arc<dyn Inode>,
+	) -> Result<(), KernelErrors>
+	{
+		if !self.is_dir() || self.dir.is_none() {
+			return Err(KernelErrors::ENOTDIR);
+		}
+		if name.is_empty() || name.len() > 255 || name.contains('/') {
+			return Err(KernelErrors::EINVAL);
+		}
+		let mut dir = self.dir.as_ref().unwrap().lock();
+		if dir.contains_key(name) {
+			return Err(KernelErrors::EEXIST);
+		}
+		dir.insert(name.into(), child);
+		Ok(())
 	}
 }
 
@@ -352,6 +376,15 @@ impl Inode for DevInode {
 	fn dev_id(&self) -> Option<DeviceId> {
 		self.dev_id
 	}
+
+	fn insert_child(self: Arc<Self>, name: &str, child:Arc<dyn Inode>) -> Result<(), KernelErrors> {
+		if !self.is_dir() { return Err(ENOTDIR); }
+		if name.is_empty() || name.len() > 255 || name.contains('/') { return Err(EINVAL); }
+		let mut dir = self.dir.as_ref().unwrap().lock();
+		if dir.contains_key(name) { return Err(EEXIST); }
+		dir.insert(name.into(), child);
+		Ok(())
+	}
 }
 
 pub struct DevTmpFs;
@@ -382,3 +415,30 @@ pub const fn makedev(major:u16, minor: u16) -> u64 {
 		| (((major as u64) & ! 0xFFF) << 32)
 }
 
+pub struct DeviceRegistry {
+	map: BTreeMap<DeviceId, Arc<dyn Inode>>,
+}
+
+impl DeviceRegistry {
+	pub const fn new() -> Self {
+		Self { map: BTreeMap::new() }
+	}
+
+	pub fn register(&mut self, dev: DeviceId, inode: Arc<dyn Inode>) {
+		self.map.insert(dev, inode);
+	}
+
+	pub fn lookup(&mut self, dev: DeviceId) -> Option<Arc<dyn Inode>> {
+		self.map.get(&dev).cloned()
+	}
+}
+
+pub fn register_device(
+	root: &Arc<DevInode>,
+	name: &str,
+	dev: DeviceId,
+	inode: Arc<dyn Inode>,
+) -> Result<(), KernelErrors> {
+	CHAR_DEVICES.lock().register(dev, inode.clone());
+	root.clone().insert_child(name, inode)
+}

@@ -1,4 +1,5 @@
 use embedded_graphics::{mono_font::{MonoFont, MonoTextStyle}, pixelcolor::Rgb888, prelude::*, text::Text};
+use ibm437::IBM437_9X14_REGULAR;
 use x86_64::{PhysAddr, VirtAddr, structures::paging::{PhysFrame, Size4KiB}};
 
 use crate::{
@@ -10,7 +11,7 @@ use crate::{
 
 ///This is only the graphics driver
 pub struct KernelDisplay {
-	address: *mut u32,
+	pub address: *mut u32,
 	width: u64,
 	height: u64,
 	pitch: u64,
@@ -69,6 +70,29 @@ impl From<&limine::framebuffer::Framebuffer> for KernelDisplay {
 }
 
 impl KernelDisplay {
+	pub fn from_raw(
+		address: *mut u32,
+		width: u64,
+		height: u64,
+		pitch: u64,
+		bpp: u16,
+	) -> Self {
+		Self {
+			address, width, height, pitch,
+			_bpp: bpp,
+			fg_color: Rgb888::WHITE,
+			bg_color: Rgb888::BLACK,
+			font: IBM437_9X14_REGULAR,
+		}
+	}
+
+	pub fn from_limine_framebuffer(value: &limine::framebuffer::Framebuffer) -> Self {
+		let raw = value.address() as u64;
+		let address = kernel_framebuffer_ptr(value, raw);
+		Self::from_raw(address, value.width, value.height, value.pitch, value.bpp)
+	}
+
+
 	fn pixel_ptr(&self, x: u64, y: u64) -> *mut u32 {
 		let stride = (self.pitch / 4) as usize;
 		unsafe { self.address.add(y as usize * stride + x as usize) }
@@ -184,7 +208,7 @@ impl KernelDisplay {
 			}
 		
 			for y in line_to_move..height {
-				let row_ptr = ptr.add(y * width);
+				let row_ptr = ptr.add(y * stride);
 				for x in 0..width {
 					row_ptr.add(x).write(bg_val);
 				}
@@ -203,9 +227,10 @@ impl DrawTarget for KernelDisplay {
 		I: IntoIterator<Item = embedded_graphics::prelude::Pixel<Self::Color>>
 	{
 		for Pixel(coord, color) in pixels.into_iter() {
-			let addr = self.pixel_ptr(coord.x as u64, coord.y as u64);
-			let val = color_to_u32(color);
-			unsafe { addr.write_volatile(val) };
+			if coord.x < 0 || coord.y < 0 { continue; }
+			let (x, y) = (coord.x as u64, coord.y as u64);
+			if x >= self.width || y >= self.height { continue; }
+			unsafe { self.pixel_ptr(x, y).write_volatile(color_to_u32(color)) };
 		}
 		Ok(())
 	}

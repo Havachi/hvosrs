@@ -249,6 +249,7 @@ impl Superblock for Ext2Sb {
 		//should write SB + BGDT + every dirty inodes
 		Ok(())	
 	}
+	fn as_any(&self) -> &dyn core::any::Any {self}
 }
 
 impl Ext2Sb {

@@ -1,7 +1,7 @@
 use alloc::{string::String, sync::Arc, vec::Vec};
 use spin::RwLock;
 
-use crate::{drivers::block::DEV_MGR, errno::KernelErrors, fs::{self, devtmpfs::DEVTMPFS_NAME, ramfs::RAMFS_NAME}, klog, kpanic, scheduler::process::get_cwd, vfs::{dentry::VfsDentry, file::{VfsFile, VfsFileOpenflags}, filesystem::{FST_REG, VFS_MOUNTS, VfsMount}, inode::{DeviceId, NEXT_INO, VfsInodeType}, path::{path_basename, path_parent, path_walk}}};
+use crate::{drivers::block::DEV_MGR, errno::KernelErrors, fs::{self, devtmpfs::{CHAR_DEVICES, DEVTMPFS_NAME, DevtmpfsSuperblock, makedev, register_device}, fbinode::fb0, ramfs::RAMFS_NAME}, klog, kpanic, scheduler::process::get_cwd, vfs::{dentry::VfsDentry, file::{VfsFile, VfsFileOpenflags}, filesystem::{FST_REG, VFS_MOUNTS, VfsMount}, inode::{DeviceId, NEXT_INO, VfsInodeType}, path::{path_basename, path_parent, path_walk}}};
 
 static ROOT_DENTRY: RwLock<Option<Arc<VfsDentry>>> = RwLock::new(None);
 pub const MAX_EXEC_IMAGE: usize = 16 * 1024 * 1024;
@@ -33,14 +33,26 @@ pub fn init() {
 	};
 	set_root_dentry(root_dentry.clone());
 
-	if let Err(e) =  mount(DEVTMPFS_NAME, "/dev", None) {
-		kpanic!("Failed to mount devtmpfs on /dev, erro: {:?}",e)
-	}
-
+	let devtmpfs_root = mount(DEVTMPFS_NAME, "/dev", None)
+		.map_err(|e| kpanic!("Failed to mount devtmpfs: {:?}", e)).unwrap();
 	let dev_mgr = DEV_MGR.lock();
 	let _ = dev_mgr.register_in_vfs();
+	//create fb0 node in devtmpfs
+	let fb0ino = fb0();
+	CHAR_DEVICES.lock().register(DeviceId { major: 29, minor: 0 }, fb0ino.clone());
+	devtmpfs_root.inode.clone()
+		.insert_child("fb0", fb0ino)
+		.expect("failed to register /dev/fb0");
 
 	klog!("VFS init done");
+}
+
+pub fn register_fb0() {
+	use crate::vfs::inode::DeviceId;
+	let dev = DeviceId {major:29, minor:0};
+	let inode = fb0();
+	CHAR_DEVICES.lock().register(dev, inode.clone());
+	let dev_root = lookup("/dev", None);
 }
 
 pub fn set_root_dentry(root: Arc<VfsDentry>) {

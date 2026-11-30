@@ -7,6 +7,7 @@ pub mod ext2;
 pub mod devtmpfs;
 pub mod tty;
 pub mod pipe;
+pub mod fbinode;
 
 pub fn init() {
 
