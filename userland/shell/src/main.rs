@@ -2,7 +2,7 @@
 #![no_main]
 
 pub mod builtins;
-use core::ptr::null;
+use core::ptr::{null};
 
 use builtins::*;
 
@@ -302,6 +302,7 @@ fn run_builtin(env: &mut Env, args: &Vec<String>) -> Option<Result<(), i64>> {
 		"mount" => builtins::mount(&args),
 		"now" => now(),
 		"pwd" => pwd(env),
+		"test" => test(),
 		_ => {
 			return None;
 		}
@@ -475,4 +476,48 @@ fn move_left(n: usize) {
 	let end = 2 + digits.len();
 	seq[end] = b'D';
 	write(1, &seq[..=end]);
+}
+
+pub fn test() -> Result<(), i64> {
+
+	let prot = MmapProt::PROT_READ | MmapProt::PROT_WRITE;
+	let flags = MmapFlags::MAP_PRIVATE | MmapFlags::MAP_ANONYMOUS;
+
+	let length = 4096*4;
+	print!("mmap test: mapping {} bytes", length);
+
+	let ret = mmap(0, length, prot.bits() as u64, flags.bits() as u64, 0, 0);
+
+	let addr_start = if ret < 0 {
+		println!("[Failed] -> {}", ret);
+		return Err(-1);
+	} else {
+		ret as u64
+	};
+	println!("[OK]");
+
+	print!("mmap test: casting to slice");
+	let ptr_test = addr_start as *mut u8;
+	let slice = unsafe { core::slice::from_raw_parts_mut(ptr_test, length as usize) };
+	println!("[OK]");
+
+	print!("mmap test: writing zero");
+	for i in 0..length as usize {
+		slice[i] = 0;
+	}
+	println!("[OK]");
+	print!("mmap test: writing one");
+	for i in 0..length as usize {
+		slice[i] = 1;
+	}
+	println!("[OK]");
+
+	print!("mmap test: un-mapping");
+	let ret = munmap(addr_start, length);
+	if ret < 0 {
+		println!("[FAILED] -> {}", ret);
+	} else {
+		println!("[OK]")
+	}
+	Ok(())
 }

@@ -1,10 +1,10 @@
-use core::str;
+use core::{ptr::NonNull, str};
 use alloc::slice;
 use x86_64::{PhysAddr, VirtAddr, registers::control::Cr3, structures::paging::{Page, PageTableFlags, PhysFrame, Size4KiB}};
 use crate::{
-	arch::x86_64::{paging::{map_phys_page, switch_pml4}, syscall::SyscallFrame}, errno::KernelErrors::{self, EAGAIN}, kstrace, memory::{PAGE_SIZE, USER_HEAP_RANGE, pmm::PhysAllocator}, scheduler::{self, CURRENT_PID, PROCESS_TABLE, add_proc, alloc_fd, block_current, process::{self, find_zombie, fork_child_from, get_cwd, has_waitable_child, reap}, schedule, wake_by_blockedby, with_current_process}, syscalls::{
+	arch::x86_64::{paging::{map_phys_page, switch_pml4}, syscall::SyscallFrame}, errno::KernelErrors::{self, EAGAIN, ENOMEM}, kstrace, memory::{PAGE_SIZE, USER_HEAP_RANGE, align_up_u64, allocate_n_pages, is_page_align, mmap::{MmapFlags, MmapProt, mmap_inner, munmap_inner}, pmm::PhysAllocator}, scheduler::{self, CURRENT_PID, PROCESS_TABLE, add_proc, alloc_fd, block_current, process::{self, find_zombie, fork_child_from, get_cwd, get_proc_pml4_addr, get_proc_vmas, has_waitable_child, reap, set_proc_vmas}, schedule, wake_by_blockedby, with_current_process}, syscalls::{
 		copy_user_args, copy_user_env, user_access::{copy_from_user_into, copy_to_user, copy_user_cstr},
-	}, time::{BOOT_EPOCH, EPOCH, SysTime}, vfs::{self, SeekOrigin, file::{AT_FDCWD, VfsFileOpenflags}, get_root_dentry, inode::VfsInodeType, lookup, mkdir, path::{is_absolute, path_basename, path_parent, path_walk}},
+	}, time::{BOOT_EPOCH, EPOCH, SysTime}, vfs::{self, SeekOrigin, file::{AT_FDCWD, VfsFile, VfsFileOpenflags}, get_root_dentry, inode::VfsInodeType, lookup, mkdir, path::{is_absolute, path_basename, path_parent, path_walk}},
 };
 
 pub const SYS_READ: usize = 0;
@@ -15,6 +15,9 @@ pub const SYS_STAT: usize = 4;
 pub const SYS_FSTAT: usize = 5;
 pub const SYS_LSTAT: usize = 6;
 pub const SYS_LSEEK: usize = 8;
+pub const SYS_MMAP: usize = 9;
+pub const SYS_MPROTECT: usize = 10;
+pub const SYS_MUNMAP: usize = 11;
 pub const SYS_BRK: usize = 12;
 pub const SYS_PWRITE64: usize = 18;
 pub const SYS_PIPE: usize = 22;
@@ -34,6 +37,7 @@ pub const SYS_OPENAT: usize = 257;
 
 const MAX_IO: usize = 4096;
 const MAX_PATH: usize = 4096;
+
 
 pub fn neg(e: KernelErrors) -> i64 {
 	e.to_neg_errno()
@@ -320,6 +324,20 @@ pub fn sys_lseek(fd: i32, offset: i64, whence: i32) -> i64 {
 		None => neg(KernelErrors::EBADF),
 	}
 }
+
+pub fn sys_mmap(addr: u64, length: usize, prot_bits: i32, flags_bits: i32, fd: u64, offset: u64) -> i64 {
+	match mmap_inner(addr, length, prot_bits, flags_bits,fd, offset) {
+		Ok(o) => o as i64,
+		Err(er) => neg(er),
+	}
+}
+pub fn sys_munmap(addr: u64, length: u64) -> i64 {
+	match munmap_inner(addr, length as usize) {
+		Ok(_) => 0,
+		Err(er) => neg(er),
+	}
+}
+
 
 pub fn sys_mkdir(path_ptr: u64) -> i64 {
 	let path_bytes = match copy_user_cstr(path_ptr, MAX_PATH) {

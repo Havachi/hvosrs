@@ -11,7 +11,7 @@ use core::time::Duration;
 
 pub use files::*;
 pub use syscalls::*;
-
+use bitflags::bitflags;
 use crate::{args::init_args, time::{DateTime, UnixTime}};
 
 extern crate alloc;
@@ -339,5 +339,25 @@ unsafe extern "C" fn rust_start(argc: isize, argv: *const *const u8) -> ! {
 		init_args(argc, argv, envp);
 		let code = main(argc, argv, envp);
 		exit(code as u32);
+	}
+}
+
+bitflags! {
+	#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+	pub struct MmapProt: i32 {
+		const PROT_NONE  = 0b0000;
+		const PROT_READ  = 0b0001;
+		const PROT_WRITE = 0b0010;
+		const PROT_EXEC  = 0b0100;
+	}
+}
+
+bitflags! {
+	#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+	pub struct MmapFlags: i32 {
+		const MAP_SHARED  = 0x01;
+		const MAP_PRIVATE  = 0x02;
+		const MAP_FIXED = 0x10;
+		const MAP_ANONYMOUS  = 0x20;
 	}
 }

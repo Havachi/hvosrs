@@ -129,3 +129,11 @@ pub fn dup(oldfd: u64) -> i64 {
 pub fn dup2(oldfd: u64, newfd: u64) -> i64 {
 	unsafe { syscall2(SYS_DUP2, oldfd, newfd) }
 }
+
+pub fn mmap(addr: u64, length: u64, prot: u64, flags: u64, fd: u64, offset: u64) -> i64 {
+	unsafe {syscall6(SYS_MMAP, addr, length, prot, flags, fd, offset)}
+}
+
+pub fn munmap(addr: u64, length: u64) -> i64 {
+	unsafe { syscall2(SYS_MUNMAP, addr, length) }
+}

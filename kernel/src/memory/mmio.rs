@@ -25,7 +25,7 @@ pub fn init_mmio_bitmap() {
 }
 
 pub fn map_mmio_region(phys_addr: u64, size: usize) -> Option<VirtAddr> {
-	let needed_pages = (size + PAGE_SIZE - 1) / PAGE_SIZE;
+	let needed_pages = size.checked_add(PAGE_SIZE - 1)? / PAGE_SIZE;
 	let mut bmap_storage = MMIO_BITMAP_STORAGE.lock();
 	let total_pages = bmap_storage.1;
 	if needed_pages > total_pages { return None; }

@@ -15,36 +15,38 @@ use crate::{
 const NR_SYSCALLS: usize = 512;
 const MAX_ARGS: usize = 64;
 const MAX_ARG_LEN: usize = 256;
-type SyscallFn = fn(u64,u64,u64,u64,u64,u64, &mut SyscallFrame) -> i64;
+type SyscallFn = fn(u64,u64,u64,u64,u64,u64,u64, &mut SyscallFrame) -> i64;
 
-fn sys_nosys(_:u64,_:u64,_:u64,_:u64,_:u64,_:u64, _: &mut SyscallFrame) -> i64 { -38 }
+fn sys_nosys(_:u64,_:u64,_:u64,_:u64,_:u64,_:u64, _:u64, _: &mut SyscallFrame) -> i64 { -38 }
 
 const fn make_table() -> [SyscallFn; NR_SYSCALLS] {
 	let mut t = [sys_nosys as SyscallFn; NR_SYSCALLS];
-	t[SYS_READ] = |_, fd, buf, len, _, _, _| sys_read(fd as i32, buf, len as usize);
-	t[SYS_WRITE] = |_, fd, buf, len, _, _, _| sys_write(fd as i32, buf, len as usize);
-	t[SYS_OPEN] = |_, path, flags, mode, _, _, _| sys_open(path, flags, mode);
-	t[SYS_CLOSE] = |_, fd, _, _, _, _, _| sys_close(fd as i32);
-	t[SYS_STAT] = |_, path, buf, _, _, _, _| sys_stat(path, buf);
-	t[SYS_FSTAT] = |_, fd, buf, _, _, _, _| sys_fstat(fd, buf);
-	t[SYS_LSTAT] = |_, path, buf, _, _, _, _| sys_lstat(path, buf);
-	t[SYS_LSEEK] = |_, fd, offset, whence, _, _, _| sys_lseek(fd as i32, offset as i64, whence as i32);
-	t[SYS_BRK] = |_,addr,_,_,_,_,_| sys_brk(addr);
-	t[SYS_PWRITE64] = |_, fd, buf, len, pos, _, _| sys_pwrite64(fd as i32, buf, len as usize, pos);
-	t[SYS_PIPE] = |_, fildes,_,_,_,_,_| sys_pipe(fildes);
-	t[SYS_DUP] = |_, old_fd, _, _,_,_,_| sys_dup(old_fd);
-	t[SYS_DUP2] = |_, old_fd, new_fd, _,_,_,_| sys_dup2(old_fd, new_fd);
-	t[SYS_GETPID] = |_,_,_,_,_,_,_|  sys_getpid();
-	t[SYS_FORK] = |_,_,_,_,_,_,f| sys_fork(f);
-	t[SYS_EXECVE] = |_,path,argv,envp,_,_,f| sys_execve(path, argv, envp, f);
-	t[SYS_EXIT] = |_,code,_,_,_,_,_| sys_exit(code);
-	t[SYS_GETDENTS] = |_,fd,dirp,count,_,_,_| sys_getdents(fd, dirp, count);
-	t[SYS_CHDIR] = |_,path,_,_,_,_,_| sys_chdir(path);
-	t[SYS_MKDIR] = |_,path,_,_,_,_,_| sys_mkdir(path);
-	t[SYS_MOUNT] = |_, dev_name, dir_name, mtype, flags, data,_| sys_mount(dev_name, dir_name, mtype, flags, data);
-	t[SYS_CLOCK_GETTIME] = |_,which,dt,_,_,_,_| sys_clock_gettime(which, dt);
-	t[SYS_WAITID] = |_,idtype,id,infop,option,_,f| sys_waitid(idtype, id, infop, option, f);
-	t[SYS_OPENAT] = |_,dfd, path_ptr, flags, mode, _,_| sys_openat(dfd, path_ptr, flags, mode);
+	t[SYS_READ] = |_, fd, buf, len, _, _, _,_| sys_read(fd as i32, buf, len as usize);
+	t[SYS_WRITE] = |_, fd, buf, len, _, _, _,_| sys_write(fd as i32, buf, len as usize);
+	t[SYS_OPEN] = |_, path, flags, mode, _, _, _,_| sys_open(path, flags, mode);
+	t[SYS_CLOSE] = |_, fd, _, _, _, _, _,_| sys_close(fd as i32);
+	t[SYS_STAT] = |_, path, buf, _, _, _, _,_| sys_stat(path, buf);
+	t[SYS_FSTAT] = |_, fd, buf, _, _, _, _,_| sys_fstat(fd, buf);
+	t[SYS_LSTAT] = |_, path, buf, _, _, _, _,_| sys_lstat(path, buf);
+	t[SYS_LSEEK] = |_, fd, offset, whence, _, _, _,_| sys_lseek(fd as i32, offset as i64, whence as i32);
+	t[SYS_MMAP] = |_,addr, length, prot, flags, fd, offset,_| sys_mmap(addr, length as usize, prot as i32, flags as i32, fd, offset);
+	t[SYS_MUNMAP] = |_,addr,length,_,_,_,_,_| sys_munmap(addr, length);
+	t[SYS_BRK] = |_,addr,_,_,_,_,_,_| sys_brk(addr);
+	t[SYS_PWRITE64] = |_, fd, buf, len, pos, _, _,_| sys_pwrite64(fd as i32, buf, len as usize, pos);
+	t[SYS_PIPE] = |_, fildes,_,_,_,_,_,_| sys_pipe(fildes);
+	t[SYS_DUP] = |_, old_fd, _, _,_,_,_,_| sys_dup(old_fd);
+	t[SYS_DUP2] = |_, old_fd, new_fd, _,_,_,_,_| sys_dup2(old_fd, new_fd);
+	t[SYS_GETPID] = |_,_,_,_,_,_,_,_|  sys_getpid();
+	t[SYS_FORK] = |_,_,_,_,_,_,_,f| sys_fork(f);
+	t[SYS_EXECVE] = |_,path,argv,envp,_,_,_,f| sys_execve(path, argv, envp, f);
+	t[SYS_EXIT] = |_,code,_,_,_,_,_,_| sys_exit(code);
+	t[SYS_GETDENTS] = |_,fd,dirp,count,_,_,_,_| sys_getdents(fd, dirp, count);
+	t[SYS_CHDIR] = |_,path,_,_,_,_,_,_| sys_chdir(path);
+	t[SYS_MKDIR] = |_,path,_,_,_,_,_,_| sys_mkdir(path);
+	t[SYS_MOUNT] = |_, dev_name, dir_name, mtype, flags, data,_,_| sys_mount(dev_name, dir_name, mtype, flags, data);
+	t[SYS_CLOCK_GETTIME] = |_,which,dt,_,_,_,_,_| sys_clock_gettime(which, dt);
+	t[SYS_WAITID] = |_,idtype,id,infop,option,_,_,f| sys_waitid(idtype, id, infop, option, f);
+	t[SYS_OPENAT] = |_,dfd, path_ptr, flags, mode, _,_,_| sys_openat(dfd, path_ptr, flags, mode);
 	t
 }
 
@@ -103,6 +105,7 @@ pub fn syscall_dispatcher(nr: u64, frame: &mut SyscallFrame) -> i64 {
 		frame.rdx,
 		frame.r10,
 		frame.r8,
+		frame.r9,
 		frame
 	);
 

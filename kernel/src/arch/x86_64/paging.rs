@@ -2,9 +2,9 @@ use core::sync::atomic::AtomicU64;
 
 use lazyinit::LazyInit;
 use spin::Mutex;
-use x86_64::{PhysAddr, VirtAddr, registers::control::Cr3, structures::paging::{FrameAllocator, FrameDeallocator, Mapper, OffsetPageTable, Page, PageTable, PageTableFlags, PhysFrame, Size4KiB, mapper::MapToError}};
+use x86_64::{PhysAddr, VirtAddr, registers::control::Cr3, structures::paging::{FrameAllocator, FrameDeallocator, Mapper, OffsetPageTable, Page, PageSize, PageTable, PageTableFlags, PhysFrame, Size4KiB, mapper::{MapToError, MappedFrame, TranslateResult, UnmapError}}};
 
-use crate::{errno::KernelErrors, memory::{HHDM_OFFSET, PAGE_SIZE, mmio::map_mmio_region, pmm::{self, PhysAllocator}, vmm::phys_to_virt}};
+use crate::{errno::KernelErrors, memory::{HHDM_OFFSET, PAGE_SIZE, mmap::MmapProt, mmio::map_mmio_region, pmm::{self, PhysAllocator}, vmm::phys_to_virt}, vfs::file::VfsFile};
 
 pub static KERNEL_MAPPER: Mutex<LazyInit<OffsetPageTable<'static>>> = Mutex::new(LazyInit::new());
 /// Physical address of the kernel's active PML4 (restore during syscalls from user CR3).
@@ -72,6 +72,7 @@ pub fn free_page_table(
 		frame_allocator.deallocate_frame(pml4_phys);
 	}
 }
+
 fn free_user_subtree(
 	table: &PageTable,
 	level: u32,
@@ -112,6 +113,18 @@ pub unsafe fn get_active_pml4() -> &'static mut PageTable {
 	unsafe { &mut *pml4_virt.as_mut_ptr() }
 }
 
+pub fn get_active_pml4_addr() -> VirtAddr {
+	let (pml4_phys, _) = Cr3::read();
+	let pml4_virt = phys_to_virt(pml4_phys.start_address());
+	pml4_virt
+}
+
+pub fn is_active_pml4(pml4_virt: VirtAddr) -> bool {
+	let (current_pml4_phys, _) = Cr3::read();
+	let current_pml4_virt = phys_to_virt(current_pml4_phys.start_address());
+	current_pml4_virt == pml4_virt
+}
+
 pub unsafe fn switch_pml4(pml4_phys: PhysFrame<Size4KiB>) {
 	let (_, flags) = Cr3::read();
 	unsafe { Cr3::write(pml4_phys, flags) };
@@ -129,6 +142,43 @@ pub unsafe fn map_phys_page(
 	let result = unsafe { mapper.map_to(page, frame, flags, frame_allocator) };
 	result?.flush();
 	Ok(())
+}
+
+pub unsafe fn unmap_phys_page(page: Page<Size4KiB>) -> Result<Option<u64>, UnmapError> {
+	let page_start=  page.start_address();
+	let pml4 =  unsafe { get_active_pml4() };
+	let hhdm_offset = HHDM_OFFSET.lock().expect("HHDM_OFFSET not set\n");
+	let mut mapper = unsafe { OffsetPageTable::new(pml4, VirtAddr::new(hhdm_offset)) };
+	let page = Page::<Size4KiB>::containing_address(page_start);
+	match mapper.unmap(page) {
+		Ok((frame, flush)) => {
+			flush.flush();
+			Ok(Some(frame.start_address().as_u64()))
+		}
+		Err(UnmapError::PageNotMapped) => Ok(None),
+		Err(err) => Err(err),
+	}
+}
+
+
+pub unsafe fn unmap_phys_page_in_pml4(pml4_virt: VirtAddr, page: Page<Size4KiB>) -> Result<Option<PhysAddr>, UnmapError> {
+	let hhdm_offset = HHDM_OFFSET.lock().expect("HHDM_OFFSET not set\n");
+	let pml4: &mut PageTable = unsafe { &mut *pml4_virt.as_mut_ptr() };
+	let mut mapper = unsafe { OffsetPageTable::new(pml4, VirtAddr::new(hhdm_offset)) };
+	let is_active= is_active_pml4(pml4_virt);
+
+	match mapper.unmap(page) {
+		Ok((frame, flush)) => {
+			if is_active {
+				flush.flush();
+			} else {
+				core::mem::forget(flush);
+			}
+			Ok(Some(frame.start_address()))
+		},
+		Err(UnmapError::PageNotMapped) => Ok(None),
+		Err(err) => Err(err),
+	}
 }
 
 /// Replace the flags of an already-mapped page.
@@ -173,8 +223,6 @@ pub unsafe fn or_page_flags(page: Page<Size4KiB>, add: PageTableFlags) -> Result
 	}
 	Ok(())
 }
-
-
 
 pub unsafe fn map_mmio(
 	frame: PhysFrame<Size4KiB>,
@@ -255,5 +303,208 @@ fn copy_subtree(parent_table: &PageTable, child_table: &mut PageTable, level:u32
 		}
 	}
 
+	Ok(())
+}
+
+pub fn zero_phys_frame<S>(frame: PhysFrame<S>)
+where 
+	S: PageSize
+{
+
+	let virt: VirtAddr = phys_to_virt(frame.start_address());
+	unsafe {
+		core::ptr::write_bytes(virt.as_mut_ptr::<u8>(), 0, S::SIZE as usize);
+	}
+}
+
+
+#[inline]
+unsafe fn page_table_ref<'a> (table_phys: PhysAddr) -> &'a PageTable {
+	let virt = phys_to_virt(table_phys);
+	unsafe { &*virt.as_ptr::<PageTable>() }
+}
+
+#[inline]
+unsafe fn page_table_mut<'a> (table_phys: PhysAddr) -> &'a mut PageTable {
+	let virt = phys_to_virt(table_phys);
+	unsafe { &mut *virt.as_mut_ptr::<PageTable>() }
+}
+
+pub fn translate_in_pml4(pml4_phys: PhysAddr, page: Page<Size4KiB>) -> Result<TranslateResult, PageWalkError> {
+	let addr = page.start_address();
+
+	unsafe {
+		let pml4 = page_table_mut(pml4_phys);
+		let p4e = &mut pml4[addr.p4_index()];
+		if !p4e.flags().contains(PageTableFlags::PRESENT) {
+			return Ok(TranslateResult::NotMapped);
+		}
+		let pdpt = page_table_ref(p4e.addr());
+		let p3e = &pdpt[addr.p3_index()];
+		if !p3e.flags().contains(PageTableFlags::PRESENT) {
+			return Ok(TranslateResult::NotMapped);
+		}
+		if p3e.flags().contains(PageTableFlags::HUGE_PAGE) {
+			return Err(PageWalkError::HugePageUnsupported);
+		}
+
+		let pd = page_table_ref(p3e.addr());
+		let p2e = &pd[addr.p2_index()];
+		if !p2e.flags().contains(PageTableFlags::PRESENT) {
+			return Ok(TranslateResult::NotMapped);
+		}
+		if p2e.flags().contains(PageTableFlags::HUGE_PAGE) {
+			return Err(PageWalkError::HugePageUnsupported);
+		}
+
+		let pt = page_table_ref(p2e.addr());
+		let p1e = &pt[addr.p1_index()];
+		if !p1e.flags().contains(PageTableFlags::PRESENT) {
+			return Ok(TranslateResult::NotMapped);
+		}
+
+		let frame = PhysFrame::<Size4KiB>::from_start_address(p1e.addr())
+			.map_err(|_| PageWalkError::FrameAddressError)?;
+		Ok(TranslateResult::Mapped {
+			frame:MappedFrame::Size4KiB(frame),
+			offset: 0,
+			flags: p1e.flags()
+		})
+	}
+}
+
+pub unsafe fn map_in_pml4<F> (
+	pml4_phys: PhysAddr,
+	page: Page<Size4KiB>,
+	frame: PhysFrame<Size4KiB>,
+	flags: PageTableFlags,
+	alloc_zeroed_frame: &mut F,
+) -> Result<(), PageWalkError>
+where
+	F: FnMut() -> Option<PhysFrame<Size4KiB>>,
+{
+	let addr = page.start_address();
+	let is_user = flags.contains(PageTableFlags::USER_ACCESSIBLE);
+
+	let mut parent_flags = PageTableFlags::PRESENT | PageTableFlags::WRITABLE;
+    if is_user {
+        parent_flags |= PageTableFlags::USER_ACCESSIBLE;
+    }
+
+    let pml4 = unsafe { page_table_mut(pml4_phys) };
+    let p4e = &mut pml4[addr.p4_index()];
+    let pdpt_phys = unsafe { ensure_next_table(p4e, parent_flags, is_user, alloc_zeroed_frame) }?;
+
+    let pdpt = unsafe { page_table_mut(pdpt_phys) };
+    let p3e = &mut pdpt[addr.p3_index()];
+    if p3e.flags().contains(PageTableFlags::HUGE_PAGE) {
+        return Err(PageWalkError::HugePageUnsupported);
+    }
+    let pd_phys = unsafe { ensure_next_table(p3e, parent_flags, is_user, alloc_zeroed_frame) }?;
+
+    let pd = unsafe { page_table_mut(pd_phys) };
+    let p2e = &mut pd[addr.p2_index()];
+    if p2e.flags().contains(PageTableFlags::HUGE_PAGE) {
+        return Err(PageWalkError::HugePageUnsupported);
+    }
+    let pt_phys = unsafe { ensure_next_table(p2e, parent_flags, is_user, alloc_zeroed_frame) }?;
+
+    let pt = unsafe { page_table_mut(pt_phys) };
+    pt[addr.p1_index()].set_addr(frame.start_address(), flags | PageTableFlags::PRESENT);
+
+	Ok(())
+}
+
+unsafe fn ensure_next_table<F>(
+	entry: &mut x86_64::structures::paging::page_table::PageTableEntry,
+	new_table_flags: PageTableFlags,
+	is_user: bool,
+	alloc_zeroed_frame: &mut F,
+) -> Result<PhysAddr, PageWalkError>
+where
+	F: FnMut() -> Option<PhysFrame<Size4KiB>>,
+{
+	if entry.flags().contains(PageTableFlags::PRESENT) {
+		if entry.flags().contains(PageTableFlags::HUGE_PAGE) {
+			return Err(PageWalkError::HugePageUnsupported);
+		}
+		let mut updated_flags = entry.flags();
+		if is_user {
+			updated_flags |= PageTableFlags::USER_ACCESSIBLE;
+		}
+		entry.set_addr(entry.addr(), updated_flags);
+		Ok(entry.addr())
+	} else {
+		let next_frame = alloc_zeroed_frame().ok_or(PageWalkError::FrameAddressError)?;
+		zero_phys_frame(next_frame);
+		entry.set_addr(next_frame.start_address(), new_table_flags);
+		Ok(next_frame.start_address())
+	}
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PageWalkError {
+    HhdmNotSet,
+    HugePageUnsupported,
+    FrameAddressError,
+}
+
+
+pub fn prot_to_page_flags(prot: MmapProt) -> PageTableFlags {
+	let mut f = PageTableFlags::PRESENT | PageTableFlags::USER_ACCESSIBLE;
+	if prot.contains(MmapProt::PROT_WRITE) {
+		f |= PageTableFlags::WRITABLE;
+	}
+	if !prot.contains(MmapProt::PROT_EXEC) {
+		f |= PageTableFlags::NO_EXECUTE;
+	}
+	f
+}
+
+pub unsafe fn set_page_flags_in_pml4(
+	pml4_phys: PhysAddr,
+	page: Page<Size4KiB>,
+	flags: PageTableFlags,
+) -> Result<(), ()> {
+	let hhdm_offset = HHDM_OFFSET.lock().expect("HHDM_OFFSET not set\n");
+
+	let (active_pml4_frame, _) = Cr3::read();
+	if active_pml4_frame.start_address() == pml4_phys {
+		let pml4 = unsafe { get_active_pml4() };
+		let mut mapper = unsafe { OffsetPageTable::new(pml4, VirtAddr::new(hhdm_offset)) };
+		unsafe {
+			mapper.update_flags(page, flags).map_err(|_| ())?.flush();
+		}
+		return Ok(());
+	}
+
+unsafe {
+		let pml4 = page_table_mut(pml4_phys);
+		let p4e = &mut pml4[page.start_address().p4_index()];
+		if !p4e.flags().contains(PageTableFlags::PRESENT) {
+			return Err(());
+		}
+		let pdpt_phys = p4e.addr();
+
+		let pdpt = page_table_ref(pdpt_phys);
+		let p3e = &pdpt[page.start_address().p3_index()];
+		if !p3e.flags().contains(PageTableFlags::PRESENT) { return Err(()); }
+		if p3e.flags().contains(PageTableFlags::HUGE_PAGE) { return Err(()); }
+		let pd_phys = p3e.addr();
+
+		let pd = page_table_ref(pd_phys);
+		let p2e = &pd[page.start_address().p2_index()];
+		if !p2e.flags().contains(PageTableFlags::PRESENT) { return Err(()); }
+		if p2e.flags().contains(PageTableFlags::HUGE_PAGE) { return Err(()); }
+		let pt_phys = p2e.addr();
+
+		let pt = page_table_mut(pt_phys);
+		let p1e = &pt[page.start_address().p1_index()];
+		if !p1e.flags().contains(PageTableFlags::PRESENT) { return Err(()); }
+		let frame_phys = p1e.addr();
+
+		pt[page.start_address().p1_index()]
+			.set_addr(frame_phys, flags | PageTableFlags::PRESENT);
+	}
 	Ok(())
 }

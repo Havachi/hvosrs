@@ -2,7 +2,7 @@
 use core::sync::atomic::AtomicU32;
 
 use alloc::{sync::Arc, vec::Vec};
-use x86_64::{PhysAddr, VirtAddr, structures::paging::{Page, PageTableFlags, PhysFrame, Size4KiB}};
+use x86_64::{PhysAddr, VirtAddr, addr::VirtAddrNotValid, structures::paging::{Page, PageTableFlags, PhysFrame, Size4KiB}};
 
 use crate::{arch::x86_64::{
 	asm::current_cr3,
@@ -14,8 +14,7 @@ use crate::{arch::x86_64::{
 		new_page_table,
 		switch_pml4
 	},
-	syscall::{SyscallFrame, fork_child_return}}, elf::load_elf, errno::KernelErrors, fs::tty, klog, ksprint, memory::{PAGE_SIZE, USER_HEAP_START, USER_RANGE_END, allocate_n_pages,
-	pmm::{KERNEL_FRAME_ALLOCATOR, PhysAllocator, get_used_frames}, virt_to_phys_dyn}, scheduler::{CURRENT_KSTACK_TOP, CURRENT_PID, MAX_PROCESS, PROCESS_TABLE, Priority, exit_to_user, wake_by_blockedby}, syscalls::push_args_to_user_stack, vfs::{dentry::VfsDentry, file::{VfsFile, VfsFileOpenflags}, inode::VfsInodeType}
+	syscall::{SyscallFrame, fork_child_return}}, elf::load_elf, errno::KernelErrors, fs::tty, klog, ksprint, memory::{PAGE_SIZE, USER_HEAP_START, USER_RANGE_END, allocate_n_pages, mmap::{VirtualMemoryArea, VmaMap}, pmm::{KERNEL_FRAME_ALLOCATOR, PhysAllocator, get_used_frames}, virt_to_phys_dyn, vmm::phys_to_virt}, scheduler::{CURRENT_KSTACK_TOP, CURRENT_PID, MAX_PROCESS, PROCESS_TABLE, Priority, exit_to_user, wake_by_blockedby}, syscalls::push_args_to_user_stack, vfs::{dentry::VfsDentry, file::{VfsFile, VfsFileOpenflags}, inode::VfsInodeType}
 };
 
 pub type ProcessId = u32;
@@ -87,6 +86,7 @@ pub struct Process {
 	pub brk: u64,
 	pub cwd: Option<Arc<VfsDentry>>,
 	pub syscall_user_cr3: u64,
+	pub vmas: VmaMap,
 }
 
 
@@ -142,6 +142,7 @@ impl Process {
 			brk: USER_HEAP_START,
 			cwd: root_ino,
 			syscall_user_cr3: 0,
+			vmas: VmaMap::new(),
 		}
 	}
 
@@ -186,6 +187,7 @@ impl Process {
 			brk: 0,
 			cwd: None,
 			syscall_user_cr3: 0,
+			vmas: VmaMap::new(),
 		}
 	}
 
@@ -256,6 +258,7 @@ pub fn fork_child_from(parent: &Process, frame: &SyscallFrame) -> Result<Process
 			brk: parent.brk,
 			cwd: parent.cwd.clone(),
 			syscall_user_cr3: 0,
+			vmas: parent.vmas.clone()
 		}
 	)
 
@@ -510,6 +513,53 @@ pub fn get_file(fd: u64) -> Option<VfsFile>{
 	let pt = PROCESS_TABLE.lock();
 	if let Some(proc) = pt[current_pid as usize].as_ref() {
 		proc.fd_table[fd as usize].clone()
+	} else {
+		None
+	}
+}
+
+pub fn get_proc_vmas() -> Option<VmaMap>  {
+	let current_pid = CURRENT_PID.load(core::sync::atomic::Ordering::Relaxed);
+	let pt = PROCESS_TABLE.lock();
+	let idx = current_pid as usize;
+	if idx >= pt.len() {
+		return None;
+	}
+
+	if let Some(proc) = pt[idx].as_ref() {
+		Some(proc.vmas.clone())
+	} else {
+		None
+	}
+}
+
+pub fn set_proc_vmas(vmas: VmaMap) -> Result<(), KernelErrors> {
+	let current_pid = CURRENT_PID.load(core::sync::atomic::Ordering::Relaxed);
+	let mut pt = PROCESS_TABLE.lock();
+	let idx = current_pid as usize;
+	if idx >= pt.len() {
+		return Err(KernelErrors::EINVAL);
+	}
+
+	if let Some(proc) = pt[idx].as_mut() {
+		proc.vmas = vmas;
+	} else {
+		return Err(KernelErrors::EINVAL);
+	}
+
+	Ok(())
+}
+
+pub fn get_proc_pml4_addr() -> Option<VirtAddr> {
+	let current_pid = CURRENT_PID.load(core::sync::atomic::Ordering::Relaxed);
+	let pt = PROCESS_TABLE.lock();
+	let idx = current_pid as usize;
+	if idx >= pt.len() {
+		return None;
+	}
+	if let Some(proc) = pt[idx].as_ref() {
+		let cr3 = proc.cr3;
+		Some(phys_to_virt(PhysAddr::new(cr3)))
 	} else {
 		None
 	}

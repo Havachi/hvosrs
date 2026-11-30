@@ -1,9 +1,9 @@
 use core::{arch::asm, sync::atomic::Ordering};
 
 use lazy_static::lazy_static;
-use x86_64::{PhysAddr, VirtAddr, registers::control::Cr3, structures::{idt::{InterruptDescriptorTable, InterruptStackFrame, PageFaultErrorCode}, paging::Translate}};
+use x86_64::{VirtAddr, registers::control::Cr3, structures::{idt::{InterruptDescriptorTable, InterruptStackFrame, PageFaultErrorCode}, paging::{FrameAllocator, Page, PhysFrame, Size4KiB, Translate, mapper::MappedFrame}}};
 
-use crate::{arch::x86_64::paging::KERNEL_MAPPER, drivers::acpi::LAPIC, interrupts::PIT_HZ, klog, kpanic, ksprint, memory::{HHDM_OFFSET, KERNEL_DYNAMIC_MEM_RANGE, vmm::phys_to_virt}, scheduler::reschedule, time::tick_from_pit_hz};
+use crate::{arch::x86_64::paging::{KERNEL_MAPPER, map_in_pml4, prot_to_page_flags, set_page_flags_in_pml4, translate_in_pml4, zero_phys_frame}, drivers::acpi::LAPIC, interrupts::PIT_HZ, klog, kpanic, ksprint, memory::{KERNEL_DYNAMIC_MEM_RANGE, MMAP_RANGE_END, MMAP_RANGE_START, mmap::{MmapProt, VirtualMemoryArea, allocate_and_fill_from_file}, pmm::PhysAllocator, tbl_flush_page, vmm::virt_to_phys}, scheduler::{process::{get_proc_pml4_addr, get_proc_vmas}, reschedule}, time::tick_from_pit_hz};
 
 pub const TIMER_INT_VECTOR: u8 = 0x32;
 pub const KEYBOARD_INT_VECTOR: u8 = 0x33;
@@ -42,10 +42,9 @@ extern "x86-interrupt" fn segment_not_present_handler(_sf: InterruptStackFrame, 
 extern "x86-interrupt" fn page_fault_handler(sf:InterruptStackFrame, error_code: PageFaultErrorCode) {
 	use x86_64::registers::control::Cr2;
 	let cr2 = Cr2::read_raw();
+
 	match try_handle_page_fault(cr2, error_code) {
-		Ok(_) => {
-			ksprint!("Page fault is maybe fixed\n");
-		}
+		Ok(_) => {}
 		Err(e) => {
 			ksprint!("-------- PAGE FAULT --------\n");
 			ksprint!("err: {}\n", e);
@@ -58,60 +57,135 @@ extern "x86-interrupt" fn page_fault_handler(sf:InterruptStackFrame, error_code:
 				unsafe { core::arch::asm!("hlt") }
 			}
 		}
-
 	}
-
 }
 
+
+fn access_allowed_by_vma(vma: &VirtualMemoryArea, error_code: PageFaultErrorCode) -> bool {
+	if vma.prot.is_empty() {
+		return false;
+	}
+	if error_code.contains(PageFaultErrorCode::CAUSED_BY_WRITE)
+		&& !vma.prot.contains(MmapProt::PROT_WRITE)
+	{
+		return false;
+	}
+	if error_code.contains(PageFaultErrorCode::INSTRUCTION_FETCH)
+		&& !vma.prot.contains(MmapProt::PROT_EXEC)
+	{
+		return false;
+	}
+	if !error_code.contains(PageFaultErrorCode::CAUSED_BY_WRITE)
+		&& !error_code.contains(PageFaultErrorCode::INSTRUCTION_FETCH)
+		&& !vma.prot.contains(MmapProt::PROT_READ)
+	{
+		return false;
+	}
+	true
+}
 
 //If page is mapped, check the flags
 //if page is not mapped, try map
 //if page invalid, return error and panic
 //If any remediation failed, return error and panic
-fn try_handle_page_fault(cr2: u64, error_code: PageFaultErrorCode) -> Result<(), &'static str>{
+fn try_handle_page_fault(cr2: u64, error_code: PageFaultErrorCode) -> Result<(), &'static str> {
 	use x86_64::structures::paging::{PageTableFlags, mapper::TranslateResult};
-	let offset = HHDM_OFFSET.lock().expect("HHDM_OFFSET not set");
-	let virt = 
-	if cr2 < offset {
-		phys_to_virt(PhysAddr::new(cr2))
-	} else {
-		VirtAddr::new(cr2)
-	};
+
+	let virt = VirtAddr::new(cr2);
+	let page: Page<Size4KiB> = Page::containing_address(virt);
+
+	let is_user_fault = error_code.contains(PageFaultErrorCode::USER_MODE);
+	let is_user_va = is_user_fault
+		|| (cr2 >= MMAP_RANGE_START && cr2 < MMAP_RANGE_END);
+
+	if is_user_va {
+		let vmas = get_proc_vmas().ok_or("no active process VMAMap")?;
+		let pml4_virt = get_proc_pml4_addr().ok_or("no active process PML4")?;
+		let pml4_phys = virt_to_phys(pml4_virt);
+
+		if let Some(vma) = vmas.find_containing(cr2) {
+			if !access_allowed_by_vma(vma, error_code) {
+				ksprint!("vma range={:#x}..{:#x} prot={:?} err_code={:#x}\n",
+					vma.start, vma.end, vma.prot, error_code.bits());
+				return Err("page fault violates VirtualMemoryArea permissions");
+			}
+
+			let (frame, already_mapped) = match translate_in_pml4(pml4_phys, page)
+				.map_err(|_| "walk error")?
+			{
+				TranslateResult::Mapped { frame: MappedFrame::Size4KiB(frame), .. } => (frame, true),
+				TranslateResult::Mapped { frame: _, .. } => {
+					return Err("unsupported huge page in process pml4");
+				}
+				TranslateResult::NotMapped => {
+					let frame = if let Some(file) = &vma.file {
+						let file_off = vma.offset + (cr2 - vma.start);
+						allocate_and_fill_from_file(file, file_off)
+							.map_err(|_| "failed to populate file-backed page")?
+					} else {
+						let phys_addr = PhysAllocator::allocate_n_frame(1)
+							.ok_or("out of physical memory")?;
+						let frame = PhysFrame::<Size4KiB>::from_start_address(phys_addr)
+							.map_err(|_| "invalid physical frame address")?;
+						zero_phys_frame(frame);
+						frame
+					};
+					(frame, false)
+				}
+				TranslateResult::InvalidFrameAddress(_) => {
+					return Err("invalid frame address in process page table");
+				}
+			};
+
+			let flags = prot_to_page_flags(vma.prot);
+			if already_mapped {
+				unsafe {
+					set_page_flags_in_pml4(pml4_phys, page, flags)
+						.map_err(|_| "failed to update page flags")?;
+				}
+			} else {
+				unsafe {
+					map_in_pml4(pml4_phys, page, frame, flags, &mut || {
+						PhysAllocator::allocate_frame(&mut PhysAllocator)
+					}).map_err(|_| "failed to map page in process PML4")?;
+				}
+			}
+			tbl_flush_page(page.start_address());
+			return Ok(());
+		}
+		if is_user_fault {
+			return Err("usermode access to unmapped address");
+		}
+		return Err("kernel access to unmapped user address");
+	}
 
 	let mapper = KERNEL_MAPPER.lock();
 	match mapper.translate(virt) {
-		TranslateResult::Mapped { frame:_, offset:_, flags } => {
-			if !flags.contains(PageTableFlags::PRESENT) {
-				return Err("Page not present");
-			}
-			else if !flags.contains(PageTableFlags::WRITABLE) && error_code.contains(PageFaultErrorCode::CAUSED_BY_WRITE) {
+		TranslateResult::Mapped { frame: _, offset: _, flags } => {
+			if !flags.contains(PageTableFlags::PRESENT) { return Err("Page not present"); }
+			if !flags.contains(PageTableFlags::WRITABLE)
+				&& error_code.contains(PageFaultErrorCode::CAUSED_BY_WRITE) {
 				return Err("Tried to write on a page not marked writable");
 			}
-
-			else if !flags.contains(PageTableFlags::USER_ACCESSIBLE) && error_code.contains(PageFaultErrorCode::USER_MODE) {
+			if !flags.contains(PageTableFlags::USER_ACCESSIBLE) && is_user_fault {
 				return Err("Usermode access to kernel page");
 			}
-
-			else if flags.contains(PageTableFlags::NO_EXECUTE) && error_code.contains(PageFaultErrorCode::INSTRUCTION_FETCH) {
+			if flags.contains(PageTableFlags::NO_EXECUTE)
+				&& error_code.contains(PageFaultErrorCode::INSTRUCTION_FETCH) {
 				return Err("Tried to execute code on NXE page");
-			} 
-			else {
-				return Err("unknown page fault");
 			}
-		},
-		TranslateResult::NotMapped =>  {
-
+			return Err("unknown page fault");
+		}
+		TranslateResult::NotMapped => {
 			if KERNEL_DYNAMIC_MEM_RANGE.contains(virt.as_u64()) {
 				return Err("access to unmapped page in kernel dynamic range");
 			}
-
 			return Err("access to unmapped page");
-		},
-		TranslateResult::InvalidFrameAddress(_phys_addr) => {
-			return Err("invalid frame address");
-		},
+		}
+		TranslateResult::InvalidFrameAddress(_) => return Err("invalid frame address"),
 	}
 }
+
 
 extern "x86-interrupt" fn double_fault_handler(
 	_sf: InterruptStackFrame, _e: u64) -> !

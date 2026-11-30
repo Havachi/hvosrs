@@ -3,11 +3,12 @@ pub mod vmm;
 pub mod heap;
 pub mod mmio;
 pub mod bitmap;
+pub mod mmap;
 
 use core::{sync::atomic::{AtomicU64, Ordering}};
 
 use spin::Mutex;
-use x86_64::{PhysAddr, VirtAddr, registers::control::Cr3, structures::paging::{Mapper, Page, PageTable, PageTableFlags, PhysFrame, Size4KiB, page::PageRange}};
+use x86_64::{PhysAddr, VirtAddr, instructions::{self, tables}, registers::control::Cr3, structures::paging::{Mapper, Page, PageTable, PageTableFlags, PhysFrame, Size4KiB, page::PageRange}};
 
 use crate::{arch::x86_64::{paging::{self, KERNEL_MAPPER}}, klog, limine_requests::{HHDM, MEMMAP}, memory::pmm::{KERNEL_FRAME_ALLOCATOR, PhysAllocator}};
 
@@ -20,7 +21,6 @@ pub const KERNEL_DYNAMIC_MEM_START: u64 = 0xFFFF_D000_0000_0000;
 pub const KERNEL_DYNAMIC_MEM_END: u64 = 0xFFFF_DFFF_FFFF_FFFF;
 pub static KERNEL_DYNAMIC_MEM_PTR: AtomicU64 = AtomicU64::new(KERNEL_DYNAMIC_MEM_START);
 pub const KERNEL_DYNAMIC_MEM_RANGE: AddrRange = AddrRange::new(KERNEL_DYNAMIC_MEM_START, KERNEL_DYNAMIC_MEM_END);
-
 
 pub const MMIO_START: u64 = 0xFFFF_E000_0000_0000;
 pub const MMIO_END: u64 = 0xFFFF_EFFF_FFFF_FFFF;
@@ -37,6 +37,10 @@ pub const KCODE_RANGE: AddrRange = AddrRange::new(KCODE_START, KCODE_END);
 pub const USER_RANGE_START: u64 = 0x0000_0000_0000_0000;
 pub const USER_RANGE_END: u64 = 0x0000_7FFF_FFFF_FFFF;
 pub const USER_RANGE: AddrRange = AddrRange::new(USER_RANGE_START, USER_RANGE_END);
+
+pub const MMAP_RANGE_START: u64 = 0x0000_6000_0000_0000;
+pub const MMAP_RANGE_END: u64 = 0x0000_7000_0000_0000;
+pub const MMAP_RANGE: AddrRange = AddrRange::new(MMAP_RANGE_START, MMAP_RANGE_END);
 
 pub const USER_HEAP_START: u64 = 0x0000_0000_4000_0000;
 pub const USER_HEAP_END: u64 = 0x0000_0000_4400_0000;
@@ -155,4 +159,23 @@ impl AddrRange {
 		let pg = (size + PAGE_SIZE - 1) / PAGE_SIZE;
 		pg
 	}
+}
+
+pub fn align_down_u64(val:u64, align:u64) -> u64 {
+	val & !(align - 1)
+}
+
+pub fn align_up_u64(val:u64, align:u64) -> Option<u64> {
+	match val.checked_add(align - 1) {
+		Some(sum) => Some(sum & !(align - 1)),
+		None => None,
+	}
+}
+
+pub fn is_page_align(val:u64) -> bool {
+	(val & (PAGE_SIZE as u64 - 1)) == 0
+}
+
+pub fn tbl_flush_page(virt_addr: VirtAddr) {
+	instructions::tlb::flush(virt_addr);
 }
