@@ -8,6 +8,7 @@ pub mod keyboard;
 pub mod block;
 pub mod pci;
 pub mod io;
+pub mod ps2;
 
 
 pub fn init() {

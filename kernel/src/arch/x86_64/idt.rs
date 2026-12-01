@@ -7,6 +7,7 @@ use crate::{arch::x86_64::paging::{KERNEL_MAPPER, map_in_pml4, prot_to_page_flag
 
 pub const TIMER_INT_VECTOR: u8 = 0x32;
 pub const KEYBOARD_INT_VECTOR: u8 = 0x33;
+pub const MOUSE_INT_VECTOR: u8 = 0x34;
 pub const NVME_INT_VECTOR: u8 = 0x40;
 
 lazy_static! {
@@ -22,6 +23,7 @@ lazy_static! {
 		idt.general_protection_fault.set_handler_fn(gpf_handler);
 		idt[TIMER_INT_VECTOR].set_handler_fn(idt_timer_interrupt_handler);
 		idt[KEYBOARD_INT_VECTOR].set_handler_fn(idt_kbd_interrupt_handler);
+		idt[MOUSE_INT_VECTOR].set_handler_fn(idt_mouse_interrupt_handler);
 		idt[NVME_INT_VECTOR].set_handler_fn(idt_nvme_interrupt_handler);
 		idt
 	};
@@ -290,10 +292,19 @@ extern "x86-interrupt" fn idt_kbd_interrupt_handler(_stack_frame: InterruptStack
 		}
 	}
 }
+#[unsafe(no_mangle)]
+extern "x86-interrupt" fn idt_mouse_interrupt_handler(_stack_frame: InterruptStackFrame) {
+	crate::interrupts::mouse_interrupt_handler();
+	if let Some(lapic) = LAPIC.lock().as_mut() {
+		unsafe { 
+			lapic.eoi();
+		}
+	}
+}
+
 
 extern "x86-interrupt" fn idt_nvme_interrupt_handler (_stack_frame: InterruptStackFrame) {
 	crate::drivers::block::nvme::interrupt_service();
-
 	if let Some(lapic) = LAPIC.lock().as_mut() {
 		unsafe { 
 			lapic.eoi();

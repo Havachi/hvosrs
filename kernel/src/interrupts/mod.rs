@@ -2,7 +2,7 @@ use core::sync::atomic::Ordering::Relaxed;
 
 use x86_64::instructions::port::Port;
 
-use crate::{arch::x86_64::idt::{KEYBOARD_INT_VECTOR, TIMER_INT_VECTOR}, drivers::{acpi::{INTERRUPT_OVERRIDE, IOAPIC, ISO_COUNT}, display::FBDEV}, kerror, klog};
+use crate::{arch::x86_64::idt::{KEYBOARD_INT_VECTOR, MOUSE_INT_VECTOR, TIMER_INT_VECTOR}, drivers::{acpi::{INTERRUPT_OVERRIDE, IOAPIC, ISO_COUNT}, display::FBDEV, ps2::{MOUSE_BUFFER, handle_mouse_byte, pop_mouse, push_mouse}}, errno::KernelErrors, kerror, klog, scheduler::wake_by_blockedby};
 
 pub const PIT_HZ: u32 = 100;
 
@@ -11,6 +11,7 @@ pub fn init() {
 	if let Some(ioapic) = IOAPIC.lock().as_mut() {
 		unsafe { ioapic.route(lookup_gsi(2), TIMER_INT_VECTOR, 0) };
 		unsafe { ioapic.route(lookup_gsi(1), KEYBOARD_INT_VECTOR, 0) };
+		unsafe { ioapic.route(lookup_gsi(12), MOUSE_INT_VECTOR, 0) };
 	}
 	x86_64::instructions::interrupts::enable();
 }
@@ -47,5 +48,24 @@ pub fn keyboard_interrupt_handler() {
 	let scancode = unsafe { Port::<u8>::new(0x60).read() };
 	if let Err(e) = crate::drivers::keyboard::handle_scancode(scancode) {
 		kerror!("error handle keyboard: {:?}", e)
+	}
+}
+
+pub fn mouse_interrupt_handler() {
+
+	let data = unsafe { Port::<u8>::new(0x60).read() };
+	if let Some(mouse_data) = handle_mouse_byte(data) {
+		match push_mouse(mouse_data) {
+			Ok(_) => {},
+			Err(KernelErrors::EAGAIN) => {
+				let _ = pop_mouse();
+				let _ = push_mouse(mouse_data);
+			}
+			Err(e) => {
+				return;
+			}
+		}
+
+		wake_by_blockedby(crate::scheduler::process::BlockedBy::Stdin);
 	}
 }

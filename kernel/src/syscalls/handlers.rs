@@ -85,6 +85,10 @@ pub fn sys_read(fd: i32, user_buf: u64, count: usize) -> i64 {
 				return n as i64;
 			}
 			Err(EAGAIN) => {
+				if file.flags.contains(VfsFileOpenflags::O_NONBLOCK) {
+					drop(pt);
+					return neg(EAGAIN);
+				}
 				let reason = match file.inode.itype() {
 					VfsInodeType::FIFO => process::BlockedBy::Pipe,
 					_ => process::BlockedBy::Stdin

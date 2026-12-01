@@ -393,7 +393,9 @@ fn unblock_reason(reason: BlockedBy) {
 	}
 
 	drop(sched);
-	NEED_RESCHED.store(true, core::sync::atomic::Ordering::Relaxed);
+	if wake_count > 0 {
+		NEED_RESCHED.store(true, core::sync::atomic::Ordering::Relaxed);
+	}
 }
 
 pub fn wake_parent(ppid: ProcessId) {

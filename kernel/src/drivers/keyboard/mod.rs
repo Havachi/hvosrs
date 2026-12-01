@@ -3,7 +3,7 @@ pub mod key;
 use spin::Mutex;
 use x86_64::instructions::port::Port;
 
-use crate::{drivers::{io::STDIN_BUFFER, keyboard::key::{KeyCode, map_extended_scancode, map_scancode}}, errno::KernelErrors, klog, scheduler::{process::BlockedBy, wake_by_blockedby}};
+use crate::{drivers::{io::STDIN_BUFFER, keyboard::key::{KeyCode, map_extended_scancode, map_scancode}, ps2::{self, Ps2Controller}}, errno::KernelErrors, klog, scheduler::{process::BlockedBy, wake_by_blockedby}};
 
 pub static KEYBOARD: Mutex<KeyboardState> = Mutex::new(KeyboardState::new());
 
@@ -78,11 +78,11 @@ pub struct KeyEvent {
 }
 
 pub fn init() {
-	unsafe {
-		let mut cmd_port = Port::<u8>::new(0x64);
-		while (cmd_port.read() & 2) != 0 {}
-		cmd_port.write(0xAE);
-	}
+	let mut ps2_controller = Ps2Controller::new();
+	ps2_controller.enable_first_port();
+	ps2_controller.enable_second_port();
+	ps2_controller.enable_reporting();
+
 	klog!("PS/2 Keyboard driver init done");
 }
 

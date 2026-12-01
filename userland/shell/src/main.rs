@@ -533,6 +533,9 @@ pub fn test() -> Result<(), i64> {
 
 	let mut buf = [0u8; 4096];
 
+	let event_fd = open(b"/dev/event0", VfsFileOpenflags::O_NONBLOCK.bits() as u64);
+	let mouse_fd = open(b"/dev/mouse0", VfsFileOpenflags::O_NONBLOCK.bits() as u64);
+
 	let open_flags = VfsFileOpenflags::O_RDWR | VfsFileOpenflags::O_NONBLOCK;
 	let fd = open(b"/dev/fb0", open_flags.bits() as u64);
 	if fd < 0 {
@@ -563,30 +566,36 @@ pub fn test() -> Result<(), i64> {
 	let width = var.xres as i32;
 	let height = var.yres as i32;
 	let stride = fix.line_length as usize / 4;
-	let radius = 48i32.min(width / 8).min(height / 8).max(8);
+	let radius = 8;
 	let mut frame: u32 = 0;
-	let mut ball_x = width / 2;
-	let mut ball_y = height / 2;
+	let mut cursor_x = width / 2;
+	let mut cursor_y = height / 2;
+
 	let mut vel_x = 7i32;
 	let mut vel_y = 5i32;
+
+	let mut mouse_data = [0u8; 3];
+	let cursor_colors: [u32; 3] = [0x00FF0000, 0x0000ff00, 0x0000ff];
+	let mut curcolcur: usize = 0;
 	loop {
 		for y in 0..height {
 			let color = backdrop(y as u32, frame);
 			unsafe { fill_row(pixels, stride, y as usize, width as usize, color) };
 		}
-		fill_circle(pixels, stride, width, height, ball_x, ball_y, radius, 0x00F2EFE6);
-		fill_circle(pixels, stride, width, height, ball_x - radius / 3, ball_y - radius / 3, radius / 3, 0x00FFFFFF);
 
-		ball_x += vel_x;
-		ball_y += vel_y;
-		if ball_x - radius < 0 || ball_x + radius >= width {
-			vel_x = -vel_x;
-			ball_x += vel_x;
+		while read(mouse_fd, &mut mouse_data) >= 0 {
+			cursor_x += mouse_data[0] as i8 as i32;
+			cursor_y -= mouse_data[1] as i8 as i32;
+			cursor_x = cursor_x.clamp(0, width-1);
+			cursor_y = cursor_y.clamp(0, height-1);
+			if mouse_data[2] & 1 << 0 != 0{
+				curcolcur = curcolcur.wrapping_add(1);
+			}
+			if mouse_data[2] & 1 << 1 != 0 {
+				curcolcur = curcolcur.wrapping_sub(1);
+			}
 		}
-		if ball_y - radius < 0 || ball_y + radius >= height {
-			vel_y = -vel_y;
-			ball_y += vel_y;
-		}
+		fill_circle(pixels, stride, width, height, cursor_x, cursor_y, radius, cursor_colors[curcolcur % 3]);
 
 		nanosleep(0, 30_000_000);
 		frame = frame.wrapping_add(1);

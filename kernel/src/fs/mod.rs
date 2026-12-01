@@ -9,6 +9,7 @@ pub mod tty;
 pub mod pipe;
 pub mod fbinode;
 pub mod eventinode;
+pub mod mouseinode;
 
 pub fn init() {
 
