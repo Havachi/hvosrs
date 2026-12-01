@@ -3,7 +3,7 @@ pub mod process;
 use core::{arch::naked_asm, sync::atomic::{AtomicBool, AtomicU8, AtomicU32, AtomicU64}};
 use spin::Mutex;
 use x86_64::{PhysAddr, VirtAddr, registers::control::{Cr3, Cr3Flags}, structures::paging::PhysFrame};
-use crate::{arch::x86_64::{asm::current_cr3, gdt::set_tss_rsp0}, klog, scheduler::process::{BlockedBy, Process, ProcessId, ProcessState}};
+use crate::{arch::x86_64::{asm::current_cr3, gdt::set_tss_rsp0, idt::NVME_INT_VECTOR}, drivers::display::FBDEV, klog, scheduler::process::{BlockedBy, NEXT_PID, Process, ProcessId, ProcessState}};
 
 
 const MAX_PROCESS: usize = 1024;
@@ -39,11 +39,11 @@ pub static NEED_REFRESH: AtomicBool = AtomicBool::new(false);
 
 pub fn init() {
 	let idle_proc = Process::new_kernel(0, 0, idle_process as *const () as usize, current_cr3());
-	{
-		let mut pt = PROCESS_TABLE.lock();
-		pt[0] = Some(idle_proc);
-		drop(pt);
-	}
+	let pid = NEXT_PID.fetch_add(1, core::sync::atomic::Ordering::Relaxed);
+	let flush = Process::new_kernel(pid, 0, fbdev_flush as *const() as usize, current_cr3());
+
+	add_proc(0, idle_proc);
+	add_proc(pid, flush);
 	klog!("Scheduler init done")
 }
 
@@ -60,7 +60,7 @@ pub fn add_proc(pid: ProcessId, proc: Process) {
 }
 
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 #[repr(u8)]
 pub enum Priority {
 	Critial = 0,
@@ -89,15 +89,14 @@ impl Priority {
 	}
 }
 
-impl TryFrom<u8> for Priority {
-	type Error = core::convert::Infallible;
-	fn try_from(value: u8) -> Result<Self, Self::Error> {
+impl From<u8> for Priority {
+	fn from(value: u8) -> Self {
 		match value {
-			0 => Ok(Priority::Critial),
-			1 => Ok(Priority::High),
-			2 => Ok(Priority::Medium),
-			3 => Ok(Priority::Low),
-			_ => Ok(Priority::Low),
+			0 => Priority::Critial,
+			1 => Priority::High,
+			2 => Priority::Medium,
+			3 => Priority::Low,
+			_ => Priority::Low,
 		}
 	}
 }
@@ -324,13 +323,15 @@ pub fn wake_process() {
 		}
 	}
 	drop(pt);
-
+	let current_prio = CURRENT_PRIO.load(core::sync::atomic::Ordering::Relaxed);
 	for i in 0..wake_count {
 		let pid = pids_to_wake[i];
 		let prio = wake_priorities[i];
+		if prio < Priority::from(current_prio) {
+			NEED_RESCHED.store(true, core::sync::atomic::Ordering::Relaxed);
+		}
 		sched.run_queues[prio as usize].push(pid);
 	}
-
 	drop(sched);
 
 }
@@ -470,7 +471,6 @@ pub fn refresh_queues() {
 	sched.run_queues[0] = q0;
 	drop(pt);
 	drop(sched);
-	GLOBAL_TICKS.store(0, core::sync::atomic::Ordering::Relaxed);
 }
 
 pub fn sleep_current(ticks: u32) {
@@ -626,6 +626,18 @@ extern "C" fn _worker_task_b() -> ! {
 			unsafe { core::arch::asm!("nop")}
 		}
 		sleep_current(500);
+	}
+}
+
+extern "C" fn fbdev_flush() -> ! {
+	x86_64::instructions::interrupts::enable();
+	loop {
+		FBDEV.lock().flush();
+		sleep_current(3);
+		FBDEV.lock().flush();
+		sleep_current(3);
+		FBDEV.lock().flush();
+		sleep_current(4);
 	}
 }
 

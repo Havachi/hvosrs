@@ -2,7 +2,7 @@ use core::sync::atomic::Ordering::Relaxed;
 
 use x86_64::instructions::port::Port;
 
-use crate::{arch::x86_64::idt::{KEYBOARD_INT_VECTOR, TIMER_INT_VECTOR}, drivers::acpi::{INTERRUPT_OVERRIDE, IOAPIC, ISO_COUNT}, kerror};
+use crate::{arch::x86_64::idt::{KEYBOARD_INT_VECTOR, TIMER_INT_VECTOR}, drivers::{acpi::{INTERRUPT_OVERRIDE, IOAPIC, ISO_COUNT}, display::FBDEV}, kerror, klog};
 
 pub const PIT_HZ: u32 = 100;
 
@@ -41,7 +41,6 @@ fn lookup_gsi(legacy_irq: u8) -> u8 {
 }
 
 pub fn timer_interrupt_handler() {
-	
 }
 
 pub fn keyboard_interrupt_handler() {

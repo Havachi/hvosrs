@@ -229,3 +229,9 @@ pub fn tick_from_pit_hz(hz: u64) {
 		EPOCH.fetch_add(whole_ms, core::sync::atomic::Ordering::Relaxed);
 	}
 }
+
+#[repr(C, packed)]
+#[derive(Clone, Copy, Debug)]
+pub struct Timespec {
+	pub sec: i64, pub nsec: i64,
+}

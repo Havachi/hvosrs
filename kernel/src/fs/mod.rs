@@ -8,6 +8,7 @@ pub mod devtmpfs;
 pub mod tty;
 pub mod pipe;
 pub mod fbinode;
+pub mod eventinode;
 
 pub fn init() {
 

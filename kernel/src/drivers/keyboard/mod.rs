@@ -7,6 +7,63 @@ use crate::{drivers::{io::STDIN_BUFFER, keyboard::key::{KeyCode, map_extended_sc
 
 pub static KEYBOARD: Mutex<KeyboardState> = Mutex::new(KeyboardState::new());
 
+const EVENT_CAP: usize = 64;
+
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub struct InputEvent {
+	pub key: u8,
+	pub pressed: u8,
+}
+
+struct EventRing {
+	buf: [InputEvent; EVENT_CAP],
+	head: usize,
+	len: usize,
+}
+
+impl EventRing {
+	const fn new() -> Self {
+		Self {
+			buf: [InputEvent { key: 0, pressed: 0 }; EVENT_CAP],
+			head: 0,
+			len: 0,
+		}
+	}
+
+	fn push(&mut self, event: InputEvent) {
+		if self.len == EVENT_CAP {
+			self.head = (self.head + 1) % EVENT_CAP;
+			self.len -= 1;
+		}
+		let tail = (self.head + self.len) % EVENT_CAP;
+		self.buf[tail] = event;
+		self.len += 1;
+	}
+
+	fn pop(&mut self) -> Result<InputEvent, KernelErrors> {
+		if self.len == 0 {
+			return Err(KernelErrors::EAGAIN);
+		}
+		let event = self.buf[self.head];
+		self.head = (self.head + 1) % EVENT_CAP;
+		self.len -= 1;
+		Ok(event)
+	}
+}
+
+static EVENT_RING: Mutex<EventRing> = Mutex::new(EventRing::new());
+
+pub fn pop_input_event() -> Result<InputEvent, KernelErrors> {
+	EVENT_RING.lock().pop()
+}
+
+fn queue_input_event(event: KeyEvent) {
+	let pressed = if event.state == KeyState::Pressed { 1 } else { 0 };
+	EVENT_RING.lock().push(InputEvent { key: event.key as u8, pressed });
+	wake_by_blockedby(BlockedBy::Stdin);
+}
+
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum KeyState{
@@ -33,6 +90,7 @@ pub fn handle_scancode(scancode: u8) -> Result<(), KernelErrors> {
 	let mut kbd = KEYBOARD.lock();
 
 	if let Some(keyevent) = kbd.process_scancode(scancode) {
+		queue_input_event(keyevent);
 		let state = keyevent.state;
 		if state == KeyState::Released {
 			match keyevent.key {

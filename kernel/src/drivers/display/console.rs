@@ -281,7 +281,6 @@ pub fn _console_print(args: fmt::Arguments) {
 		let mut l = KONSOLE.lock();
 		let _ = l.write_fmt(args);
 		drop(l);
-		FBDEV.lock().flush();
 	});
 }
 
@@ -292,7 +291,6 @@ pub fn _console_eprint(args: fmt::Arguments) {
 		let args = format_args!("\x1b[31m{}\x1b[0m", args);
 		let _ = l.write_fmt(args);
 		drop(l);
-		FBDEV.lock().flush();
 	});
 }
 
@@ -303,7 +301,6 @@ pub fn write_bytes(data: &[u8]) {
 		konsole.write_char(b);
 		crate::drivers::serial::write_byte(b);
 	}
-	FBDEV.lock().flush();
 }
 
 fn vga_color(index: usize, bright: bool) -> Rgb888 {

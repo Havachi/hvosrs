@@ -1,10 +1,10 @@
 use core::{ptr::NonNull, str};
-use alloc::slice;
+use alloc::{slice, vec};
 use x86_64::{PhysAddr, VirtAddr, registers::control::Cr3, structures::paging::{Page, PageTableFlags, PhysFrame, Size4KiB}};
 use crate::{
-	arch::x86_64::{paging::{map_phys_page, switch_pml4}, syscall::SyscallFrame}, errno::KernelErrors::{self, EAGAIN, ENOMEM}, kstrace, memory::{PAGE_SIZE, USER_HEAP_RANGE, align_up_u64, allocate_n_pages, is_page_align, mmap::{MmapFlags, MmapProt, mmap_inner, munmap_inner}, pmm::PhysAllocator}, scheduler::{self, CURRENT_PID, PROCESS_TABLE, add_proc, alloc_fd, block_current, process::{self, find_zombie, fork_child_from, get_cwd, get_proc_pml4_addr, get_proc_vmas, has_waitable_child, reap, set_proc_vmas}, schedule, wake_by_blockedby, with_current_process}, syscalls::{
+	arch::x86_64::{paging::{map_phys_page, switch_pml4}, syscall::SyscallFrame}, errno::KernelErrors::{self, EAGAIN, ENOMEM}, kstrace, memory::{PAGE_SIZE, USER_HEAP_RANGE, align_up_u64, allocate_n_pages, is_page_align, mmap::{MmapFlags, MmapProt, mmap_inner, munmap_inner}, pmm::PhysAllocator}, scheduler::{self, CURRENT_PID, PROCESS_TABLE, add_proc, alloc_fd, block_current, process::{self, find_zombie, fork_child_from, get_cwd, get_proc_pml4_addr, get_proc_vmas, has_waitable_child, reap, set_proc_vmas}, schedule, sleep_current, wake_by_blockedby, with_current_process}, syscalls::{
 		copy_user_args, copy_user_env, user_access::{copy_from_user_into, copy_to_user, copy_user_cstr},
-	}, time::{BOOT_EPOCH, EPOCH, SysTime}, vfs::{self, SeekOrigin, file::{AT_FDCWD, VfsFile, VfsFileOpenflags}, get_root_dentry, inode::VfsInodeType, lookup, mkdir, path::{is_absolute, path_basename, path_parent, path_walk}},
+	}, time::{BOOT_EPOCH, EPOCH, SysTime, Timespec}, vfs::{self, SeekOrigin, file::{AT_FDCWD, VfsFile, VfsFileOpenflags}, get_root_dentry, inode::VfsInodeType, lookup, mkdir, path::{is_absolute, path_basename, path_parent, path_walk}},
 };
 
 pub const SYS_READ: usize = 0;
@@ -19,10 +19,12 @@ pub const SYS_MMAP: usize = 9;
 pub const SYS_MPROTECT: usize = 10;
 pub const SYS_MUNMAP: usize = 11;
 pub const SYS_BRK: usize = 12;
+pub const SYS_IOCTL: usize = 16;
 pub const SYS_PWRITE64: usize = 18;
 pub const SYS_PIPE: usize = 22;
 pub const SYS_DUP: usize = 32;
 pub const SYS_DUP2: usize = 33;
+pub const SYS_NANOSLEEP: usize = 35;
 pub const SYS_GETPID: usize = 39;
 pub const SYS_FORK: usize = 57;
 pub const SYS_EXECVE: usize = 59;
@@ -338,6 +340,34 @@ pub fn sys_munmap(addr: u64, length: u64) -> i64 {
 	}
 }
 
+
+pub fn sys_ioctl(fd: u64, request: u64, args: u64, buf: u64) -> i64 {
+
+	let file = match with_current_process(|p| {
+			p.fd_table[fd as usize].clone()
+		}).unwrap_or_else(|| None) {
+		Some(f) => f,
+		None => {
+			return neg(KernelErrors::EBADF)
+		},
+	};
+
+	let mut kbuf = vec![0u8;4096];
+	if file.inode.is_dir() {
+		return neg(KernelErrors::EISDIR);
+	}
+	
+	let ret = file.inode.clone().ioctl(request as u32, args as u32, &mut kbuf).map_err(neg);
+	let copy_ret = copy_to_user(buf, &kbuf);
+
+	match ret {
+		Ok(_) => match copy_ret {
+			Ok(_) => return 0,
+			Err(e) => return e,
+		},
+		Err(e) => return e
+	}
+}
 
 pub fn sys_mkdir(path_ptr: u64) -> i64 {
 	let path_bytes = match copy_user_cstr(path_ptr, MAX_PATH) {
@@ -656,6 +686,26 @@ pub fn sys_dup2(old_fd: u64, new_fd: u64) -> i64 {
 	})
 	.unwrap_or(Err(KernelErrors::EBADF))
 	.unwrap_or_else(neg)
+}
+
+pub fn sys_nanosleep(ticks_ptr: u64) -> i64 {
+
+	if ticks_ptr == 0 {
+		return neg(KernelErrors::EINVAL);
+	}
+	let mut kbuf = [0u8; size_of::<Timespec>()];
+	let Ok(_) = copy_from_user_into(&mut kbuf, ticks_ptr) else { return neg(KernelErrors::EFAULT); };
+
+	let timespec = unsafe { (kbuf.as_ptr() as *const Timespec).read_unaligned() };
+
+	if timespec.nsec >= 1_000_000_000 {
+		return neg(KernelErrors::EINVAL);
+	}
+	let ms = timespec.sec * 1000 + timespec.nsec / 1000000;
+	let pit_tick = ((ms + 100 + 999) / 1000).min(1);
+
+	sleep_current(pit_tick as u32);
+	0
 }
 
 pub fn sys_chdir(path_ptr: u64) -> i64 {

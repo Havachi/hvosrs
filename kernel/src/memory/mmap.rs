@@ -3,7 +3,7 @@ use spin::Mutex;
 use x86_64::{PhysAddr, VirtAddr, structures::paging::{FrameAllocator, Page, PageTableFlags, PhysFrame, Size4KiB}};
 use bitflags::bitflags;
 
-use crate::{arch::x86_64::paging::{map_in_pml4, unmap_phys_page_in_pml4}, errno::KernelErrors, kstrace, memory::{HHDM_OFFSET, MMAP_RANGE_END, MMAP_RANGE_START, PAGE_SIZE, align_up_u64, is_page_align, pmm::PhysAllocator, tbl_flush_page, vmm::phys_to_virt, }, scheduler::process::{get_file, get_proc_pml4_addr, get_proc_vmas, set_proc_vmas}, vfs::file::VfsFile};
+use crate::{arch::x86_64::paging::{map_in_pml4, unmap_phys_page_in_pml4}, errno::KernelErrors, kstrace, memory::{HHDM_OFFSET, MMAP_RANGE_END, MMAP_RANGE_START, PAGE_SIZE, align_up_u64, is_page_align, pmm::PhysAllocator, tbl_flush_page, vmm::phys_to_virt, }, scheduler::{CURRENT_PID, process::{ProcessId, current_pid, get_file, get_proc_pml4_addr, get_proc_vmas, set_proc_vmas}}, vfs::file::VfsFile};
 
 bitflags! {
 	#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
@@ -25,6 +25,17 @@ bitflags! {
 	}
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub enum FrameOwner {
+	Kernel,
+	UserProcess {
+		pid: ProcessId,
+		virtual_addr: VirtAddr,
+	},
+	Framebuffer,
+	Shared
+}
+
 static MMAP_LOCK: Mutex<()> = Mutex::new(());
 
 #[derive(Debug, Clone)]
@@ -36,16 +47,18 @@ pub struct VirtualMemoryArea {
 	pub fd: i32,
 	pub offset: u64,
 	pub file: Option<VfsFile>,
+	pub owner: FrameOwner, 
 	next: Option<Box<VirtualMemoryArea>>,
 }
 
 impl VirtualMemoryArea {
-	pub fn new(start: u64, end: u64, prot: MmapProt, flags: MmapFlags, fd: i32, offset: u64, file: Option<VfsFile>) -> Self {
+	pub fn new(start: u64, end: u64, prot: MmapProt, flags: MmapFlags, fd: i32, offset: u64, file: Option<VfsFile>, owner: FrameOwner) -> Self {
 		Self {
 			start, end, prot,
 			flags, fd, offset,
 			file,
 			next: None,
+			owner: owner
 		}
 	}
 	#[inline]
@@ -164,7 +177,7 @@ impl VmaMap {
 				}
 
 				if hole_start <= cur_box.start && hole_end >= cur_box.end {
-					unmap_range(pml4_virt, cur_box.start, cur_box.end);
+					unmap_range(pml4_virt, cur_box.start, cur_box.end, cur_box.owner);
 					*cursor = next_chain;
 					continue;
 				}
@@ -180,8 +193,9 @@ impl VmaMap {
 						hole_end, orig_end, cur_box.prot, cur_box.flags, cur_box.fd,
 						right_offset,
 						cur_box.file.clone(),
+						cur_box.owner
 					));
-					unmap_range(pml4_virt, hole_start, hole_end);
+					unmap_range(pml4_virt, hole_start, hole_end, cur_box.owner);
 					cur_box.end = hole_start;
 					right_box.next = next_chain;
 					cur_box.next = Some(right_box);
@@ -193,7 +207,7 @@ impl VmaMap {
 				}
 				if hole_start <= cur_box.start && hole_end < cur_box.end {
 					let delta = hole_end - cur_box.start;
-					unmap_range(pml4_virt, cur_box.start, hole_end);
+					unmap_range(pml4_virt, cur_box.start, hole_end, cur_box.owner);
 					cur_box.start = hole_end;
 					if !cur_box.is_anonymous() {
 						cur_box.offset += delta;
@@ -205,7 +219,7 @@ impl VmaMap {
 				}
 
 				if hole_start > cur_box.start && hole_end >= cur_box.end {
-					unmap_range(pml4_virt, hole_start, cur_box.end);
+					unmap_range(pml4_virt, hole_start, cur_box.end, cur_box.owner);
 					cur_box.end = hole_start;
 					cur_box.next = next_chain;
 					*cursor = Some(cur_box);
@@ -243,18 +257,21 @@ fn prot_to_page_flags(prot: MmapProt) -> PageTableFlags {
 }
 
 
-fn unmap_range(pml4_virt: VirtAddr, start: u64, end: u64) {
+fn unmap_range(pml4_virt: VirtAddr, start: u64, end: u64, owner: FrameOwner) {
 	let Ok(start_va) = VirtAddr::try_new(start) else { return; };
 	let Ok(end_va) = VirtAddr::try_new(end) else { return; };
 	let start_page = Page::<Size4KiB>::containing_address(start_va);
 	let end_page = Page::<Size4KiB>::containing_address(end_va);
+
+	let should_free = matches!(owner, FrameOwner::UserProcess { .. });
 
 	for page in Page::range(start_page, end_page) {
 		unsafe {
 			match unmap_phys_page_in_pml4(pml4_virt, page) {
 				Ok(Some(phys)) => {
 					tbl_flush_page(page.start_address());
-					if phys.as_u64() != 0 { PhysAllocator::free_frame(phys); }
+
+					if should_free && phys.as_u64() != 0 { PhysAllocator::free_frame(phys); }
 				}
 				_ => {}
 			}
@@ -355,8 +372,6 @@ pub fn mmap_inner(
 
 	if !is_page_align(offset) { return Err(KernelErrors::EINVAL); }
 
-	kstrace!("mmap({:#x},{},{},{},{},{})\n", addr, length, prot_bits, flags_bits, fd, offset);
-
 	let map_len = align_up_u64(length as u64, PAGE_SIZE as u64).ok_or(KernelErrors::ENOMEM)?;
 	offset.checked_add(map_len).ok_or(KernelErrors::ENOMEM)?;
 
@@ -373,6 +388,14 @@ pub fn mmap_inner(
 		Some(get_file(fd).ok_or(KernelErrors::EBADF)?.clone())
 	};
 
+	let fb_pages = file.as_ref().and_then(|f| f.inode.clone().fb_pages());
+	let is_fb = fb_pages.is_some();
+
+	if is_fb && offset != 0 {
+		return Err(KernelErrors::EINVAL);
+	}
+
+
 	let start = if flags.contains(MmapFlags::MAP_FIXED) {
 		if addr == 0 || !is_page_align(addr) { return Err(KernelErrors::EINVAL); }
 		let end = addr.checked_add(map_len).ok_or(KernelErrors::ENOMEM)?;
@@ -388,15 +411,30 @@ pub fn mmap_inner(
 	let effective_offset = if file.is_some() { offset } else { 0 };
 	let effective_fd = if file.is_some() { fd as i32 } else { i32::MAX };
 
-	map_range(pml4_phys, start, end, prot, file.as_ref(), effective_offset)?;
+	let owner = if is_fb { FrameOwner::Framebuffer } else {
+		FrameOwner::UserProcess {
+			pid: current_pid(),
+			virtual_addr: VirtAddr::new(start), 
+		} 
+	};
+	if let Some((fb_phys, fb_frames)) = fb_pages {
+		let fb_len = (fb_frames * PAGE_SIZE) as u64;
+		if map_len > fb_len {
+			return Err(KernelErrors::EINVAL);
+		}
+		map_existing_frames(pml4_phys, start, end, fb_phys, prot)?;
+	} else {
+		map_range(pml4_phys, start, end, prot, file.as_ref(), effective_offset)?;
+	}
 
 	let node = Box::new(VirtualMemoryArea::new(
 		start, end, prot, flags,
 		effective_fd, effective_offset,
-		file,
+		file, owner,
 	));
+
 	if let Err(e) = mm.insert(node) {
-		unmap_range(pml4_virt, start, end);
+		unmap_range(pml4_virt, start, end, owner);
 		return Err(e);
 	}
 	set_proc_vmas(mm)?;
@@ -448,4 +486,35 @@ pub fn allocate_and_fill_from_file(
 		}
 	}
 	Ok(frame)
+}
+
+fn map_existing_frames(
+	pml4_phys: PhysAddr,
+	start: u64,
+	end: u64,
+	base_phys: PhysAddr,
+	prot: MmapProt,
+) -> Result<(), KernelErrors> {
+	let pte_flags = prot_to_page_flags(prot);
+	let start_va = VirtAddr::try_new(start).map_err(|_| KernelErrors::EINVAL)?;
+	let end_va = VirtAddr::try_new(end).map_err(|_| KernelErrors::EINVAL)?;
+	let start_page = Page::<Size4KiB>::containing_address(start_va);
+	let end_page = Page::<Size4KiB>::containing_address(end_va);
+
+
+	for (i, page) in Page::range(start_page, end_page).enumerate() {
+		let frame_phys = PhysAddr::new(base_phys.as_u64() + (i as u64) * PAGE_SIZE as u64);
+		let frame = PhysFrame::<Size4KiB>::from_start_address(frame_phys)
+			.map_err(|_| KernelErrors::EINVAL)?;
+		let mut alloc = PhysAllocator;
+		unsafe {
+			map_in_pml4(pml4_phys, page, frame, pte_flags, &mut || {
+				let fr = alloc.allocate_frame()?;
+				let v = phys_to_virt(fr.start_address());
+				core::ptr::write_bytes(v.as_mut_ptr::<u8>(), 0, PAGE_SIZE);
+				Some(fr)
+			}).map_err(|_| KernelErrors::ENOMEM)?;
+		}
+	}
+	Ok(())
 }

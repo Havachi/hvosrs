@@ -20,7 +20,7 @@ use crate::{arch::x86_64::{
 pub type ProcessId = u32;
 pub static NEXT_PID: AtomicU32 = AtomicU32::new(10);
 pub const MAX_FD_PER_PROCESS: usize = 32;
-pub const PROCESS_BASE_NB_PAGE: usize = 1;
+pub const PROCESS_BASE_NB_PAGE: usize = 4;
 pub const KERNEL_STACK_DEFAULT_NB_PAGES: usize = 8;
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ProcessState {
@@ -563,4 +563,8 @@ pub fn get_proc_pml4_addr() -> Option<VirtAddr> {
 	} else {
 		None
 	}
+}
+
+pub fn current_pid() -> ProcessId {
+	CURRENT_PID.load(core::sync::atomic::Ordering::Relaxed)
 }

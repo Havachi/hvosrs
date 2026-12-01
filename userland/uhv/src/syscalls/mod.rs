@@ -4,7 +4,7 @@ use macros::*;
 mod rax;
 use rax::*;
 
-use crate::SysTime;
+use crate::{SysTime, time::Timespec};
 
 pub fn read(fd: i64, buf: &mut [u8]) -> i64 {
 	unsafe { syscall3(SYS_READ, fd as u64, buf.as_mut_ptr() as u64, buf.len() as u64) }
@@ -29,6 +29,10 @@ pub fn close(fd: i64) {
 
 pub fn lseek(fd: i64, off: i64, whence: i32) -> i64 {
 	unsafe { syscall3(SYS_LSEEK, fd as u64, off as u64, whence as u64) }
+}
+
+pub fn ioctl(fd: u64, request: u32, args: u32, buf: &mut [u8]) -> i64 {
+	unsafe { syscall4(SYS_IOCTL, fd, request as u64, args as u64, buf.as_mut_ptr() as u64) }
 }
 
 pub fn brk(addr: u64) -> i64 {
@@ -136,4 +140,13 @@ pub fn mmap(addr: u64, length: u64, prot: u64, flags: u64, fd: u64, offset: u64)
 
 pub fn munmap(addr: u64, length: u64) -> i64 {
 	unsafe { syscall2(SYS_MUNMAP, addr, length) }
+}
+
+pub fn nanosleep(sec: i64, nsec: i64) {
+	let ts = Timespec {sec, nsec};
+	unsafe { syscall1(SYS_NANOSLEEP, &ts as *const Timespec as u64) };
+}
+
+pub fn sleep(sec: i64) {
+	nanosleep(sec, 0);
 }

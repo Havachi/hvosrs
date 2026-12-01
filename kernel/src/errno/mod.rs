@@ -57,6 +57,8 @@ pub enum KernelErrors {
 	ENFILE = 23,
 	///Too many open files
 	EMFILE = 24,
+	///Inappropriate ioctl for device
+	ENOTTY= 25,
 	///File too large
 	EFBIG = 27,
 	///No space left on device

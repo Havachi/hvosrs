@@ -7,7 +7,7 @@ use core::ptr::{null};
 use builtins::*;
 
 use alloc::{collections::BTreeMap, format, string::{String, ToString}, vec::Vec};
-use uhv::*;
+use uhv::{display::{FbFixScreenInfo, FbVarScreenInfo}, *};
 extern crate alloc;
 
 pub fn init(env: &mut Env) {
@@ -303,6 +303,7 @@ fn run_builtin(env: &mut Env, args: &Vec<String>) -> Option<Result<(), i64>> {
 		"now" => now(),
 		"pwd" => pwd(env),
 		"test" => test(),
+		"event" => read_event(),
 		_ => {
 			return None;
 		}
@@ -478,46 +479,119 @@ fn move_left(n: usize) {
 	write(1, &seq[..=end]);
 }
 
+fn read_event() -> Result<(), i64> {
+	match read_key_event() {
+		Ok(ev) => {
+			println!("key={} pressed={}", ev.key, ev.pressed);
+			Ok(())
+		}
+		Err(err) => {
+			eprintln!("event: {}", errno_to_str(err));
+			Err(err)
+		}
+	}
+}
+
+fn backdrop(y: u32, frame: u32) -> u32 {
+	let t = y.wrapping_add(frame.wrapping_mul(2)) & 255;
+	let wave = if t < 128 { t } else { 255 - t };
+	let r = 8 + wave / 8;
+	let g = 28 + wave / 2;
+	let b = 56 + wave;
+	(r << 16) | (g << 8) | b
+}
+
+unsafe fn fill_row(pixels: *mut u32, stride: usize, y: usize, width: usize, color: u32) {
+	let row = unsafe { pixels.add(y * stride) };
+	for x in 0..width {
+		unsafe { *row.add(x) = color };
+	}
+}
+
+fn fill_circle(
+	pixels: *mut u32, stride: usize, width: i32, height: i32,
+	cx: i32, cy: i32, radius: i32, color: u32,
+) {
+	let r2 = radius * radius;
+	let y0 = (cy - radius).max(0);
+	let y1 = (cy + radius).min(height - 1);
+	let x_lo = (cx - radius).max(0);
+	let x_hi = (cx + radius).min(width - 1);
+	for y in y0..=y1 {
+		let dy = y - cy;
+		let row = unsafe { pixels.add(y as usize * stride) };
+		for x in x_lo..=x_hi {
+			let dx = x - cx;
+			if dx * dx + dy * dy <= r2 {
+				unsafe { *row.add(x as usize) = color };
+			}
+		}
+	}
+}
+
 pub fn test() -> Result<(), i64> {
 
-	let prot = MmapProt::PROT_READ | MmapProt::PROT_WRITE;
-	let flags = MmapFlags::MAP_PRIVATE | MmapFlags::MAP_ANONYMOUS;
+	let mut buf = [0u8; 4096];
 
-	let length = 4096*4;
-	print!("mmap test: mapping {} bytes", length);
-
-	let ret = mmap(0, length, prot.bits() as u64, flags.bits() as u64, 0, 0);
-
-	let addr_start = if ret < 0 {
-		println!("[Failed] -> {}", ret);
+	let open_flags = VfsFileOpenflags::O_RDWR | VfsFileOpenflags::O_NONBLOCK;
+	let fd = open(b"/dev/fb0", open_flags.bits() as u64);
+	if fd < 0 {
+		eprintln!("Failed to open the framebuffer: {}", errno_to_str(fd));
 		return Err(-1);
-	} else {
-		ret as u64
-	};
-	println!("[OK]");
-
-	print!("mmap test: casting to slice");
-	let ptr_test = addr_start as *mut u8;
-	let slice = unsafe { core::slice::from_raw_parts_mut(ptr_test, length as usize) };
-	println!("[OK]");
-
-	print!("mmap test: writing zero");
-	for i in 0..length as usize {
-		slice[i] = 0;
 	}
-	println!("[OK]");
-	print!("mmap test: writing one");
-	for i in 0..length as usize {
-		slice[i] = 1;
-	}
-	println!("[OK]");
-
-	print!("mmap test: un-mapping");
-	let ret = munmap(addr_start, length);
+	let ret = ioctl(fd as u64, FBIOGET_FSCREENINFO as u32, 0, &mut buf);
 	if ret < 0 {
-		println!("[FAILED] -> {}", ret);
-	} else {
-		println!("[OK]")
+		eprintln!("Failed to ioctl the framebuffer: {}", errno_to_str(ret));
 	}
+	let fix = unsafe { FbFixScreenInfo::from_raw(&buf[0..size_of::<FbFixScreenInfo>()]) };
+
+	let ret = ioctl(fd as u64, FBIOGET_VSCREENINFO as u32, 0, &mut buf[size_of::<FbFixScreenInfo>()..]);
+	if ret < 0 {
+		eprintln!("Failed to ioctl the framebuffer: {}", errno_to_str(ret));
+	}
+	let var = unsafe { FbVarScreenInfo::from_raw(&buf[size_of::<FbFixScreenInfo>()..size_of::<FbVarScreenInfo>()]) };
+
+	let smemlen= fix.smem_len as u64;
+	let prot = MmapProt::PROT_READ | MmapProt::PROT_WRITE;
+	let flags = MmapFlags::MAP_SHARED;
+	let mapped = mmap(0, smemlen, prot.bits() as u64, flags.bits() as u64, fd as u64, 0);
+	if mapped < 0 {
+		eprintln!("Failed to mmap: {}", errno_to_str(mapped));
+	}
+	
+	let pixels = mapped as *mut u32;
+	let width = var.xres as i32;
+	let height = var.yres as i32;
+	let stride = fix.line_length as usize / 4;
+	let radius = 48i32.min(width / 8).min(height / 8).max(8);
+	let mut frame: u32 = 0;
+	let mut ball_x = width / 2;
+	let mut ball_y = height / 2;
+	let mut vel_x = 7i32;
+	let mut vel_y = 5i32;
+	loop {
+		for y in 0..height {
+			let color = backdrop(y as u32, frame);
+			unsafe { fill_row(pixels, stride, y as usize, width as usize, color) };
+		}
+		fill_circle(pixels, stride, width, height, ball_x, ball_y, radius, 0x00F2EFE6);
+		fill_circle(pixels, stride, width, height, ball_x - radius / 3, ball_y - radius / 3, radius / 3, 0x00FFFFFF);
+
+		ball_x += vel_x;
+		ball_y += vel_y;
+		if ball_x - radius < 0 || ball_x + radius >= width {
+			vel_x = -vel_x;
+			ball_x += vel_x;
+		}
+		if ball_y - radius < 0 || ball_y + radius >= height {
+			vel_y = -vel_y;
+			ball_y += vel_y;
+		}
+
+		nanosleep(0, 30_000_000);
+		frame = frame.wrapping_add(1);
+	}
+	
+	munmap(mapped as u64, smemlen);
 	Ok(())
 }
