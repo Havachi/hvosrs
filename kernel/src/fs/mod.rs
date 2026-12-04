@@ -10,6 +10,7 @@ pub mod pipe;
 pub mod fbinode;
 pub mod eventinode;
 pub mod mouseinode;
+pub mod wminode;
 
 pub fn init() {
 

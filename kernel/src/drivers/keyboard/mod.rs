@@ -58,9 +58,14 @@ pub fn pop_input_event() -> Result<InputEvent, KernelErrors> {
 	EVENT_RING.lock().pop()
 }
 
-fn queue_input_event(event: KeyEvent) {
+fn _queue_input_event(event: KeyEvent) {
 	let pressed = if event.state == KeyState::Pressed { 1 } else { 0 };
-	EVENT_RING.lock().push(InputEvent { key: event.key as u8, pressed });
+	let ch = KEYBOARD.lock().to_ascii(event.key);
+
+	EVENT_RING.lock().push(InputEvent { 
+		key: ch as u8,
+		pressed,
+	});
 	wake_by_blockedby(BlockedBy::Stdin);
 }
 
@@ -87,45 +92,51 @@ pub fn init() {
 }
 
 pub fn handle_scancode(scancode: u8) -> Result<(), KernelErrors> {
-	let mut kbd = KEYBOARD.lock();
+    let mut kbd = KEYBOARD.lock();
 
-	if let Some(keyevent) = kbd.process_scancode(scancode) {
-		queue_input_event(keyevent);
-		let state = keyevent.state;
-		if state == KeyState::Released {
-			match keyevent.key {
-				KeyCode::LShift | KeyCode::RShift => {kbd.shift_pressed = false}, 
-				KeyCode::LControl | KeyCode::RControl  => {kbd.ctrl_pressed = false},
-				KeyCode::LAlt  => {kbd.alt_pressed = false},
-				_ => {}
-			}
-		} else {
-			match keyevent.key {
-				KeyCode::CapsLock						=> kbd.caps_locked = !kbd.caps_locked,
-				KeyCode::NumpadLock						=> kbd.num_locked = !kbd.num_locked ,
-				KeyCode::ScrollLock						=> kbd.scroll_locked = !kbd.scroll_locked,
-				KeyCode::LShift | KeyCode::RShift		=> kbd.shift_pressed = true, 
-				KeyCode::LControl | KeyCode::RControl	=> kbd.ctrl_pressed = true,
-				KeyCode::LAlt							=> kbd.alt_pressed = true,
-				key => {
-					let mut stdin_buffer = STDIN_BUFFER.lock();
-					if let Some(seq) = arrow_sequence(key) {
-						for b in seq {
-							stdin_buffer.push(b)?;
-						}
-						wake_by_blockedby(BlockedBy::Stdin);
-					} else {
-						let c = kbd.to_ascii(key);
-						if c != '\0' {
-							stdin_buffer.push(c as u8)?;
-							wake_by_blockedby(BlockedBy::Stdin);
-						}
-					}
-				}
-			}
-		}
-	}
-	Ok(())
+    if let Some(keyevent) = kbd.process_scancode(scancode) {
+        let state = keyevent.state;
+        let key = keyevent.key;
+
+        match state {
+            KeyState::Released => match key {
+                KeyCode::LShift | KeyCode::RShift => kbd.shift_pressed = false,
+                KeyCode::LControl | KeyCode::RControl => kbd.ctrl_pressed = false,
+                KeyCode::LAlt => kbd.alt_pressed = false,
+                _ => {}
+            },
+            KeyState::Pressed => match key {
+                KeyCode::CapsLock => kbd.caps_locked = !kbd.caps_locked,
+                KeyCode::NumpadLock => kbd.num_locked = !kbd.num_locked,
+                KeyCode::ScrollLock => kbd.scroll_locked = !kbd.scroll_locked,
+                KeyCode::LShift | KeyCode::RShift => kbd.shift_pressed = true,
+                KeyCode::LControl | KeyCode::RControl => kbd.ctrl_pressed = true,
+                KeyCode::LAlt => kbd.alt_pressed = true,
+                _ => {}
+            },
+        }
+
+        let ch = kbd.to_ascii(key);
+        let ch_u8 = if ch == '\0' { 0 } else { ch as u8 };
+
+        EVENT_RING.lock().push(InputEvent {
+            key: ch_u8,
+            pressed: if state == KeyState::Pressed { 1 } else { 0 },
+        });
+        wake_by_blockedby(BlockedBy::Stdin);
+
+        if state == KeyState::Pressed {
+            let mut stdin_buffer = STDIN_BUFFER.lock();
+            if let Some(seq) = arrow_sequence(key) {
+                for b in seq { stdin_buffer.push(b)?; }
+                wake_by_blockedby(BlockedBy::Stdin);
+            } else if ch != '\0' {
+                stdin_buffer.push(ch as u8)?;
+                wake_by_blockedby(BlockedBy::Stdin);
+            }
+        }
+    }
+    Ok(())
 }
 
 fn arrow_sequence(key: KeyCode) -> Option<[u8; 3]> {

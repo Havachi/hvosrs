@@ -1,0 +1,91 @@
+use alloc::vec;
+use alloc::vec::Vec;
+use uhv::graphics::font_8x8_glyph;
+pub struct Canvas {
+	pub width: usize,
+	pub height: usize,
+	pub stride: usize,
+	buf: Vec<u32>,
+}
+
+impl Canvas {
+	pub fn new(width: usize, height: usize) -> Self {
+		Self {
+			width,
+			height,
+			stride: width,
+			buf: vec![0u32; width * height],
+		}
+	}
+	#[inline]
+	pub fn as_slice(&self) -> &[u32] {&self.buf}
+	#[inline]
+	pub fn as_mut_slice(&mut self) -> &mut [u32] {&mut self.buf}
+
+	pub fn put(&mut self, x: i32, y: i32, color: u32) {
+		if x < 0 || y < 0 { return; }
+		let (x,y) = (x as usize, y as usize);
+		if x >= self.width || y >= self.height { return; }
+		self.buf[y * self.stride + x] = color;
+	}
+
+	pub fn clear(&mut self, color: u32) {
+		for p in self.buf.iter_mut() { *p = color; }
+	}
+
+	pub fn fill_rect(&mut self, x: i32, y: i32, w: i32, h: i32, color: u32) {
+		if w <= 0 || h <= 0 { return; }
+		let x0 = x.max(0) as usize;
+		let y0 = y.max(0) as usize;
+		let x1 = ((x as i64 + w as i64).min(self.width as i64)).max(0) as usize;
+		let y1 = ((y as i64 + h as i64).min(self.height as i64)).max(0) as usize;
+		if x0 >= x1 || y0 >= y1 { return; }
+		for row in y0..y1 {
+			let start = row * self.stride + x0;
+			let end = row * self.stride + x1;
+			for p in &mut self.buf[start..end] { *p = color; }
+		}
+	}
+
+	pub fn fill_rect_at(&mut self, ox: i32, oy: i32, x: i32, y: i32, w: i32, h: i32, color: u32) {
+		self.fill_rect(ox+x, oy+y, w, h, color);
+	}
+
+	fn draw_glyph(&mut self, bits: &[u8; 8], x: i32, y: i32, color: u32, scale: i32) {
+        if scale <= 0 { return; }
+        for (row, byte) in bits.iter().enumerate() {
+            for col in 0..8 {
+                if byte & (0x80 >> col) == 0 { continue; }
+                let gx0 = x + col as i32 * scale;
+                let gy0 = y + row as i32 * scale;
+                for py in 0..scale {
+                    for px in 0..scale {
+                        self.put(gx0 + px, gy0 + py, color);
+                    }
+                }
+            }
+        }
+    }
+
+	pub fn draw_text(&mut self, text: &uhv::graphics::Text) {
+        let scale = text.scale as i32;
+        if scale <= 0 { return; }
+        let lh = 8 * scale;
+        let color = text.color.as_u32();
+
+        let mut cx = text.x;
+        let mut cy = text.y;
+
+        for ch in text.content.chars() {
+            if ch == '\n' {
+                cx = text.x;
+                cy += lh;
+                continue;
+            }
+            if let Some(bits) = font_8x8_glyph(ch) {
+                self.draw_glyph(bits, cx, cy, color, scale);
+                cx += 8 * scale;
+            }
+        }
+    }
+}

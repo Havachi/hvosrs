@@ -3,7 +3,7 @@ use alloc::{slice, vec};
 use x86_64::{PhysAddr, VirtAddr, registers::control::Cr3, structures::paging::{Page, PageTableFlags, PhysFrame, Size4KiB}};
 use crate::{
 	arch::x86_64::{paging::{map_phys_page, switch_pml4}, syscall::SyscallFrame}, errno::KernelErrors::{self, EAGAIN, ENOMEM}, kstrace, memory::{PAGE_SIZE, USER_HEAP_RANGE, align_up_u64, allocate_n_pages, is_page_align, mmap::{MmapFlags, MmapProt, mmap_inner, munmap_inner}, pmm::PhysAllocator}, scheduler::{self, CURRENT_PID, PROCESS_TABLE, add_proc, alloc_fd, block_current, process::{self, find_zombie, fork_child_from, get_cwd, get_proc_pml4_addr, get_proc_vmas, has_waitable_child, reap, set_proc_vmas}, schedule, sleep_current, wake_by_blockedby, with_current_process}, syscalls::{
-		copy_user_args, copy_user_env, user_access::{copy_from_user_into, copy_to_user, copy_user_cstr},
+		copy_user_args, copy_user_env, user_access::{copy_from_user, copy_from_user_into, copy_to_user, copy_user_cstr},
 	}, time::{BOOT_EPOCH, EPOCH, SysTime, Timespec}, vfs::{self, SeekOrigin, file::{AT_FDCWD, VfsFile, VfsFileOpenflags}, get_root_dentry, inode::VfsInodeType, lookup, mkdir, path::{is_absolute, path_basename, path_parent, path_walk}},
 };
 
@@ -352,25 +352,43 @@ pub fn sys_ioctl(fd: u64, request: u64, args: u64, buf: u64) -> i64 {
 		}).unwrap_or_else(|| None) {
 		Some(f) => f,
 		None => {
+			//kstrace!("ioctl({},{},{},{:#x}) = {}\n", fd, request, args, buf, neg(KernelErrors::EBADF));
 			return neg(KernelErrors::EBADF)
 		},
 	};
 
-	let mut kbuf = vec![0u8;4096];
 	if file.inode.is_dir() {
+		//kstrace!("ioctl({},{},{},{:#x}) = {}\n", fd, request, args, buf, neg(KernelErrors::EISDIR));
 		return neg(KernelErrors::EISDIR);
 	}
 	
-	let ret = file.inode.clone().ioctl(request as u32, args as u32, &mut kbuf).map_err(neg);
-	let copy_ret = copy_to_user(buf, &kbuf);
+	let mut kbuf = vec![0u8;4096];
 
-	match ret {
-		Ok(_) => match copy_ret {
-			Ok(_) => return 0,
-			Err(e) => return e,
-		},
-		Err(e) => return e
+	if buf != 0 {
+		if let Err(e) = copy_from_user_into(&mut kbuf, buf) {
+			//kstrace!("ioctl({},{},{},{:#x}) = {}\n", fd, request, args, buf, e);
+			return e;
+		}
 	}
+
+	let ret = file.inode.clone().ioctl(request as u32, args as u32, &mut kbuf).map_err(neg);
+	
+	let copy_ret = if buf != 0 {
+		copy_to_user(buf, &kbuf)
+	} else {
+		Ok(())
+	};
+
+	let finalret = match ret {
+		Ok(_) => match copy_ret {
+			Ok(_) =>  0,
+			Err(e) => e,
+		},
+		Err(e) => e,
+	};
+
+	//kstrace!("ioctl({},{},{},{:#x}) = {}\n", fd, request, args, buf, finalret);
+	finalret
 }
 
 pub fn sys_mkdir(path_ptr: u64) -> i64 {

@@ -1,0 +1,177 @@
+mod font8x8;
+pub use font8x8::font_8x8_glyph;
+use alloc::string::String;
+
+
+
+#[derive(Clone, Copy)]
+pub struct Color {
+	r: u8,
+	g: u8,
+	b: u8,
+}
+
+impl Color {
+	pub fn new(r:u8,g:u8,b:u8) -> Self {
+		Self { r, g, b }
+	}
+	pub fn from_u32(value: u32) -> Self {
+		Self {
+			r: ((value >> 16) & 0xFF) as u8,
+			g: ((value >> 8) & 0xFF) as u8,
+			b: (value & 0xFF) as u8,
+		}
+	}
+	pub const fn black() -> Self {Self {r:0,g:0,b:0}}
+	pub const fn white() -> Self {Self {r:0xff,g:0xff,b:0xff}}
+	pub const fn red() -> Self {Self {r:0xff,g:0,b:0}}
+	pub const fn green() -> Self {Self {r:0,g:0xff,b:0}}
+	pub const fn blue() -> Self {Self {r:0,g:0,b:0xff}}
+	pub const fn fun() -> Self {Self {r:146,g:131,b:156}}
+
+	pub fn as_u32(&self) -> u32 {
+		(self.r as u32) << 16 | (self.g as u32) << 8 | (self.b as u32)
+	}
+
+	pub const fn darken(&self, amount: u8) -> Self {
+		let a = if amount > 100 { 100 } else { amount } as u16;
+		Self {
+			r: ((self.r as u16 * (100 - a)) / 100) as u8,
+			g: ((self.g as u16 * (100 - a)) / 100) as u8,
+			b: ((self.b as u16 * (100 - a)) / 100) as u8,
+		}
+	}
+
+	pub const fn lighten(&self, amount: u8) -> Self {
+		let a = if amount > 100 { 100 } else { amount } as u16;
+		Self {
+			r: (self.r as u16 + ((255 - self.r as u16) * a) / 100) as u8,
+			g: (self.g as u16 + ((255 - self.g as u16) * a) / 100) as u8,
+			b: (self.b as u16 + ((255 - self.b as u16) * a) / 100) as u8,
+		}
+	}
+
+	pub const fn blend(&self, target: Color, amount: u8) -> Self {
+		let a = if amount > 100 { 100 } else { amount } as i32;
+		Self {
+			r: (self.r as i32 + ((target.r as i32 - self.r as i32) * a) / 100) as u8,
+			g: (self.g as i32 + ((target.g as i32 - self.g as i32) * a) / 100) as u8,
+			b: (self.b as i32 + ((target.b as i32 - self.b as i32) * a) / 100) as u8,
+		}
+	}
+
+	pub const fn desaturate(&self, amount: u8) -> Self {
+		let a = if amount > 100 { 100 } else { amount } as i32;
+		let gray = (self.r as i32 * 30 + self.g as i32 * 59 + self.b as i32 * 11) / 100;
+		Self {
+			r: (gray + ((self.r as i32 - gray) * (100 - a)) / 100) as u8,
+			g: (gray + ((self.g as i32 - gray) * (100 - a)) / 100) as u8,
+			b: (gray + ((self.b as i32 - gray) * (100 - a)) / 100) as u8,
+		}
+	}
+
+	pub const fn invert(&self) -> Self {
+		Self {
+			r: 255 - self.r,
+			g: 255 - self.g,
+			b: 255 - self.b,
+		}
+	}
+
+	pub const fn contrast(&self, amount: u8) -> Self {
+		let a = amount as i32;
+		let r = 128 + ((self.r as i32 - 128) * (100 + a)) / 100;
+		let g = 128 + ((self.g as i32 - 128) * (100 + a)) / 100;
+		let b = 128 + ((self.b as i32 - 128) * (100 + a)) / 100;
+		Self {
+			r: if r < 0 { 0 } else if r > 255 { 255 } else { r as u8 },
+			g: if g < 0 { 0 } else if g > 255 { 255 } else { g as u8 },
+			b: if b < 0 { 0 } else if b > 255 { 255 } else { b as u8 },
+		}
+	}
+}
+
+pub struct Rect {
+	x: i32,
+	y: i32,
+	w: i32,
+	h: i32,
+}
+
+impl Rect {
+	pub fn new(x: i32, y: i32, w: i32, h: i32) -> Self {
+		Self {
+			x,y,w,h
+		}
+	}
+
+	pub fn x(&self) -> i32 { self.x }
+	pub fn y(&self) -> i32 { self.y }
+	pub fn h(&self) -> i32 { self.h }
+	pub fn w(&self) -> i32 { self.w }
+	pub fn contains(&self, x: i32, y: i32) -> bool {
+		if
+			(self.x..=self.x+self.w).contains(&x) &&
+			(self.y..=self.y+self.h).contains(&y)
+		{
+			return true
+		}
+		false
+	}
+
+	pub fn move_rect(&mut self, dx: i32, dy: i32) {
+		self.x += dx;
+		self.y += dy;
+	}
+
+	pub fn resize(&mut self, dw: i32, dh: i32) {
+		self.w += dw;
+		self.h += dh;
+	}
+
+	pub fn set_pos(&mut self, x: i32, y: i32) {
+		self.x = x;
+		self.y = y;
+	}
+
+	pub fn set_size(&mut self, w: i32, h: i32) {
+		self.w = w;
+		self.h = h;
+	}
+}
+pub struct Text {
+	pub content: String,
+	pub x: i32,
+	pub y: i32,
+	pub color: Color,
+	pub bg_color: Option<Color>,
+	pub scale: u32,
+}
+
+impl Text {
+	pub fn new(content: String, x: i32, y: i32, color: Color) -> Self {
+		Self { content, x, y, color, bg_color: None,  scale: 1}
+	}
+
+	pub fn with_scale(mut self, scale: u32) -> Self {
+		self.scale = scale.max(1);
+		self
+	}
+
+	pub fn with_bg_color(mut self, bg_color: Color) -> Self {
+		self.bg_color = Some(bg_color);
+		self
+	}
+
+	pub fn width_px(&self) -> i32 { 
+		let scale = self.scale as i32;
+		self.content.lines()
+			.map(|l| l.chars().count() as i32 * 8 * scale)
+			.max()
+			.unwrap_or(0)
+	}
+	pub fn height_px(&self) -> i32 { 
+		let lines = self.content.lines().count().max(1) as i32;
+		lines * 8 * self.scale as i32
+	}
+}

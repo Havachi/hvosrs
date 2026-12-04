@@ -17,7 +17,7 @@ const MAX_ARGS: usize = 64;
 const MAX_ARG_LEN: usize = 256;
 type SyscallFn = fn(u64,u64,u64,u64,u64,u64,u64, &mut SyscallFrame) -> i64;
 
-fn sys_nosys(_:u64,_:u64,_:u64,_:u64,_:u64,_:u64, _:u64, _: &mut SyscallFrame) -> i64 { -38 }
+fn sys_nosys(_:u64,_:u64,_:u64,_:u64,_:u64,_:u64, _:u64, _: &mut SyscallFrame) -> i64 { neg(KernelErrors::ENOSYS) }
 
 const fn make_table() -> [SyscallFn; NR_SYSCALLS] {
 	let mut t = [sys_nosys as SyscallFn; NR_SYSCALLS];
@@ -98,7 +98,7 @@ pub fn syscall_dispatcher(nr: u64, frame: &mut SyscallFrame) -> i64 {
 
 	if idx >= NR_SYSCALLS {
 		klog!("syscall {} out of range", nr);
-		return -38;
+		return neg(KernelErrors::ENOSYS);
 	}
 
 	let retval = DISPATCH_TABLE[idx] (
@@ -116,7 +116,7 @@ pub fn syscall_dispatcher(nr: u64, frame: &mut SyscallFrame) -> i64 {
 		crate::kpanic!("sys_exit returned to syscall dispatcher");
 	}
 
-	if retval == -38 {
+	if retval == neg(KernelErrors::ENOSYS) {
 		let pid = CURRENT_PID.load(Ordering::Acquire);
 		klog!(
 			"[SYSCALL] syscall not implemented: {nr} pid={pid} user_rip={:#x}",

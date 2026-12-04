@@ -1,0 +1,6 @@
+pub const FBIOGET_VSCREENINFO: u64 = 0x4600;
+pub const FBIOGET_FSCREENINFO: u64 = 0x4602;
+pub const WM_IOCTL_CLAIM_OWNER: u32 = 0x5700;
+pub const WM_IOCTL_POP_REQUEST: u32 = 0x5701;
+pub const WM_IOCTL_PUSH_EVENT: u32 = 0x5702;
+pub const WM_IOCTL_IS_READY: u32 = 0x5703;

@@ -1,7 +1,7 @@
 use alloc::{string::String, sync::Arc, vec::Vec};
 use spin::RwLock;
 
-use crate::{drivers::block::DEV_MGR, errno::KernelErrors, fs::{self, devtmpfs::{CHAR_DEVICES, DEVTMPFS_NAME, }, eventinode::event0, fbinode::fb0, mouseinode::mouse0, ramfs::RAMFS_NAME}, klog, kpanic, scheduler::process::get_cwd, vfs::{dentry::VfsDentry, file::{VfsFile, VfsFileOpenflags}, filesystem::{FST_REG, VFS_MOUNTS, VfsMount}, inode::{DeviceId, NEXT_INO, VfsInodeType}, path::{path_basename, path_parent, path_walk}}};
+use crate::{drivers::block::DEV_MGR, errno::KernelErrors, fs::{self, devtmpfs::{CHAR_DEVICES, DEVTMPFS_NAME, }, eventinode::event0, fbinode::fb0, mouseinode::mouse0, ramfs::RAMFS_NAME, wminode::{WM_DEVICE, wm_device, wm_device_id}}, klog, kpanic, scheduler::process::get_cwd, vfs::{dentry::VfsDentry, file::{VfsFile, VfsFileOpenflags}, filesystem::{FST_REG, VFS_MOUNTS, VfsMount}, inode::{DeviceId, NEXT_INO, VfsInodeType}, path::{path_basename, path_parent, path_walk}}};
 
 static ROOT_DENTRY: RwLock<Option<Arc<VfsDentry>>> = RwLock::new(None);
 pub const MAX_EXEC_IMAGE: usize = 16 * 1024 * 1024;
@@ -43,6 +43,12 @@ pub fn init() {
 	devtmpfs_root.inode.clone()
 		.insert_child("fb0", fb0ino)
 		.expect("failed to register /dev/fb0");
+
+	let wminode = wm_device();
+	CHAR_DEVICES.lock().register(DeviceId { major: 29, minor: 1 }, wminode.clone());
+	devtmpfs_root.inode.clone()
+		.insert_child("wm", wminode.clone())
+		.expect("failed to register /dev/wm");
 
 	let event0ino = event0();
 	CHAR_DEVICES.lock().register(DeviceId { major: 13, minor: 64 }, event0ino.clone());
@@ -136,73 +142,77 @@ pub fn mkdev(path: &str, mode: u16, device_id: DeviceId) -> Result<(), KernelErr
 }
 
 pub fn open(path: &str, flags: u32, mode: u16) -> Result<VfsFile, KernelErrors> {
-	let vfs_flags = VfsFileOpenflags::from_bits_truncate(flags);
-	let dentry = match lookup(path, get_cwd()) {
-		Ok(dentry) => {
-			if vfs_flags.contains(VfsFileOpenflags::O_DIRECTORY) && !dentry.inode.is_dir() {
-				return Err(KernelErrors::ENOTDIR);
-			}
-			//file exist
-			if vfs_flags.contains(VfsFileOpenflags::O_CREAT | VfsFileOpenflags::O_EXCL) {
-				return Err(KernelErrors::EEXIST);
-			}
-			if dentry.inode.is_dir() && !vfs_flags.contains(VfsFileOpenflags::O_DIRECTORY) {
-				return Err(KernelErrors::EISDIR);
-			}
-			if vfs_flags.contains(VfsFileOpenflags::O_TRUNC) {
-				dentry.inode.reset();
-			}
+    let vfs_flags = VfsFileOpenflags::from_bits_truncate(flags);
+    let dentry = match lookup(path, get_cwd()) {
+        Ok(dentry) => {
+            if vfs_flags.contains(VfsFileOpenflags::O_DIRECTORY) && !dentry.inode.is_dir() {
+                return Err(KernelErrors::ENOTDIR);
+            }
+            if vfs_flags.contains(VfsFileOpenflags::O_CREAT | VfsFileOpenflags::O_EXCL) {
+                return Err(KernelErrors::EEXIST);
+            }
+            if dentry.inode.is_dir() && !vfs_flags.contains(VfsFileOpenflags::O_DIRECTORY) {
+                return Err(KernelErrors::EISDIR);
+            }
+            if vfs_flags.contains(VfsFileOpenflags::O_TRUNC) {
+                dentry.inode.reset();
+            }
+            dentry
+        }
+        Err(err) if err == KernelErrors::ENOENT
+            && vfs_flags.contains(VfsFileOpenflags::O_CREAT) => {
+            create(path, mode)?;
+            match lookup(path, get_cwd()) {
+                Ok(dentry) => dentry,
+                Err(err) => return Err(err),
+            }
+        }
+        Err(err) => return Err(err),
+    };
 
-			dentry
-		},
-		Err(err) if err == KernelErrors::ENOENT && vfs_flags.contains(VfsFileOpenflags::O_CREAT) => {
-			//file not exists but flags O_CREAT
-			create(path, mode)?;
-			match lookup(path, get_cwd()) {
-				Ok(dentry) => dentry,
-				Err(err) => return Err(err),
-			}
-		}
-		Err(err) => {
-			return Err(err);
-		},
-	};
+    let initial_offset = if Some(dentry.inode.id()) == wm_device_id() {
+        wm_device().open_client() as u64
+    } else {
+        0
+    };
 
-	Ok(
-		VfsFile::new(dentry.inode.clone(), 0, vfs_flags)
-	)
+    Ok(VfsFile::new(dentry.inode.clone(), initial_offset, vfs_flags))
 }
 
 pub fn read(file: &mut VfsFile, buf: &mut [u8]) -> Result<usize, KernelErrors> {
-
-	let vfs_flags = file.flags;
-
-	let acc_mode = vfs_flags & VfsFileOpenflags::O_ACCMODE;
+	let acc_mode = file.flags & VfsFileOpenflags::O_ACCMODE;
 	if acc_mode == VfsFileOpenflags::O_WRONLY {
 		return Err(KernelErrors::EINVAL);
 	}
 	let mut offset = file.offset.lock();
-	let n = file.inode.clone().read_at(*offset, buf)?;
-	*offset += n as u64;
-
+	let saved = *offset;
+	let n = file.inode.clone().read_at(saved, buf)?;
+	if file.inode.itype() != VfsInodeType::CharDev {
+		*offset = saved + n as u64;
+	}
 	Ok(n)
 }
 
 pub fn write(file: &mut VfsFile,  buf: &[u8]) -> Result<usize, KernelErrors> {
-
-	let vfs_flags = file.flags;
-	let access_mode = vfs_flags & VfsFileOpenflags::O_ACCMODE;
-	if access_mode == VfsFileOpenflags::O_RDONLY {
+	let acc_mode = file.flags & VfsFileOpenflags::O_ACCMODE;
+	if acc_mode == VfsFileOpenflags::O_RDONLY {
 		return Err(KernelErrors::EINVAL);
 	}
+
+
 	let mut offset = file.offset.lock();
+	let saved = *offset;
+	if file.inode.itype() != VfsInodeType::CharDev
+		&& file.flags.contains(VfsFileOpenflags::O_APPEND)
+	{
+		*offset = saved + file.inode.len() as u64;
 
-	if vfs_flags.contains(VfsFileOpenflags::O_APPEND) {
-		*offset += file.inode.len() as u64;
 	}
-
 	let n = file.inode.clone().write_at(*offset, buf)?;
-	*offset += n as u64;
+
+	if file.inode.itype() != VfsInodeType::CharDev {
+		*offset += n as u64
+	}
 
 	Ok(n)
 }

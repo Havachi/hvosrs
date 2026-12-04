@@ -44,7 +44,7 @@ pub trait Inode: Send + Sync + Debug {
 	fn statfs(&self) -> Result<Statfs, KernelErrors>;
 	fn len(&self) -> usize;
 	fn itype(&self) -> VfsInodeType;
-	fn reset(&self);
+	fn reset(&self) {}
 	fn readdir(self: Arc<Self>, index: u64) -> Result<Option<VfsDirent>, KernelErrors>;
 	fn getdents(&self, offset: &mut u64, max_bytes: usize) -> Result<Vec<u8>, KernelErrors>;
 	fn stat(&self) -> Result<Stat, KernelErrors>;
@@ -61,6 +61,8 @@ pub trait Inode: Send + Sync + Debug {
 		None
 	}
 }
+
+
 
 impl From<u8> for VfsInodeType {
 	fn from(value: u8) -> Self {

@@ -10,17 +10,19 @@ pub mod args;
 pub mod display;
 pub mod input;
 pub mod time;
+pub mod graphics;
+pub mod ioctl;
+pub mod wm;
 use core::time::Duration;
 
 pub use files::*;
 pub use input::*;
 pub use syscalls::*;
+pub use wm::*;
 use bitflags::bitflags;
 use crate::{args::init_args, time::{DateTime, UnixTime}};
 
 extern crate alloc;
-pub const O_CREAT: u64 = 0o100;
-pub const O_RDWR: u64 = 0o2;
 pub const SEEK_SET: i32 = 0;
 
 

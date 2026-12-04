@@ -136,7 +136,7 @@ pub fn mkfs(arg: &Vec<String>) -> Result<(), i64> {
 		return Err(-22);
 	}
 	let path = arg[1].as_str();
-	let fd = open(path.as_bytes(), O_RDWR);
+	let fd = open(path.as_bytes(), VfsFileOpenflags::O_RDWR.bits() as u64);
 	if fd < 0 {
 		return Err(fd);
 	}

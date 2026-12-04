@@ -31,8 +31,13 @@ pub fn lseek(fd: i64, off: i64, whence: i32) -> i64 {
 	unsafe { syscall3(SYS_LSEEK, fd as u64, off as u64, whence as u64) }
 }
 
-pub fn ioctl(fd: u64, request: u32, args: u32, buf: &mut [u8]) -> i64 {
-	unsafe { syscall4(SYS_IOCTL, fd, request as u64, args as u64, buf.as_mut_ptr() as u64) }
+pub fn ioctl(fd: i64, request: u32, args: u32, buf: &mut [u8]) -> i64 {
+	let ptr = if buf.is_empty() {
+		0u64
+	} else {
+		buf.as_mut_ptr() as u64
+	};
+	unsafe { syscall4(SYS_IOCTL, fd as u64, request as u64, args as u64, ptr) }
 }
 
 pub fn brk(addr: u64) -> i64 {
@@ -134,8 +139,8 @@ pub fn dup2(oldfd: u64, newfd: u64) -> i64 {
 	unsafe { syscall2(SYS_DUP2, oldfd, newfd) }
 }
 
-pub fn mmap(addr: u64, length: u64, prot: u64, flags: u64, fd: u64, offset: u64) -> i64 {
-	unsafe {syscall6(SYS_MMAP, addr, length, prot, flags, fd, offset)}
+pub fn mmap(addr: u64, length: u64, prot: u64, flags: u64, fd: i64, offset: u64) -> i64 {
+	unsafe {syscall6(SYS_MMAP, addr, length, prot, flags, fd as u64, offset)}
 }
 
 pub fn munmap(addr: u64, length: u64) -> i64 {

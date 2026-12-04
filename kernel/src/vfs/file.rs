@@ -1,5 +1,5 @@
 use crate::vfs::inode::Inode;
-use core::fmt::Debug;
+use core::{any::Any, fmt::Debug};
 use alloc::sync::Arc;
 use bitflags::bitflags;
 
@@ -46,12 +46,17 @@ pub const AT_FDCWD: i64 = -100;
 pub struct VfsFile {
 	pub inode: Arc<dyn Inode>,
 	pub offset: Arc<spin::Mutex<u64>>,
-	pub flags: VfsFileOpenflags
+	pub flags: VfsFileOpenflags,
+	pub driver_data: Option<Arc<dyn Any + Send + Sync>>
 }
 
 impl VfsFile {
 	pub fn new(inode: Arc<dyn Inode>, offset: u64, flags: VfsFileOpenflags) -> Self {
-		Self { inode, offset: Arc::new(spin::Mutex::new(offset)), flags }
+		Self { inode, offset: Arc::new(spin::Mutex::new(offset)), flags, driver_data: None }
+	}
+	pub fn with_driver_data(mut self, data: Arc<dyn Any + Send + Sync>) -> Self {
+		self.driver_data = Some(data);
+		self
 	}
 	pub fn len(&self) -> usize {
 		self.inode.len()

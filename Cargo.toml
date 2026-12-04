@@ -4,7 +4,12 @@ members = [
 	"kernel",
 	"hvrunner",
 	"userland/init",
-	"userland/shell", "userland/uhv", "userland/ls", "userland/cat"
+	"userland/shell",
+	"userland/uhv",
+	"userland/ls",
+	"userland/cat",
+	"userland/hvwm",
+	"userland/wmtest",
 ]
 
 default-run = "hvrunner"

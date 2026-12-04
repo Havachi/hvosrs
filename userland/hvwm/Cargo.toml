@@ -1,0 +1,7 @@
+[package]
+name = "hvwm"
+version = "0.1.0"
+edition = "2024"
+
+[dependencies]
+uhv = {path="../uhv"}
