@@ -4,3 +4,6 @@ pub const WM_IOCTL_CLAIM_OWNER: u32 = 0x5700;
 pub const WM_IOCTL_POP_REQUEST: u32 = 0x5701;
 pub const WM_IOCTL_PUSH_EVENT: u32 = 0x5702;
 pub const WM_IOCTL_IS_READY: u32 = 0x5703;
+pub const TIOCGPTN:   u32 = 0x80045430;
+pub const TIOCGWINSZ: u32 = 0x5413;
+pub const TIOCSWINSZ: u32 = 0x5414;

@@ -37,7 +37,7 @@ pub fn ioctl(fd: i64, request: u32, args: u32, buf: &mut [u8]) -> i64 {
 	} else {
 		buf.as_mut_ptr() as u64
 	};
-	unsafe { syscall4(SYS_IOCTL, fd as u64, request as u64, args as u64, ptr) }
+	unsafe { syscall5(SYS_IOCTL, fd as u64, request as u64, args as u64, ptr, buf.len() as u64) }
 }
 
 pub fn brk(addr: u64) -> i64 {
@@ -131,12 +131,12 @@ pub fn pipe(fds: &mut [i32; 2]) -> i64 {
 	unsafe { syscall1(SYS_PIPE, fds.as_mut_ptr() as u64) }
 }
 
-pub fn dup(oldfd: u64) -> i64 {
-	unsafe { syscall1(SYS_DUP, oldfd) }
+pub fn dup(oldfd: i64) -> i64 {
+	unsafe { syscall1(SYS_DUP, oldfd as u64) }
 }
 
-pub fn dup2(oldfd: u64, newfd: u64) -> i64 {
-	unsafe { syscall2(SYS_DUP2, oldfd, newfd) }
+pub fn dup2(oldfd: i64, newfd: i64) -> i64 {
+	unsafe { syscall2(SYS_DUP2, oldfd as u64, newfd as u64) }
 }
 
 pub fn mmap(addr: u64, length: u64, prot: u64, flags: u64, fd: i64, offset: u64) -> i64 {

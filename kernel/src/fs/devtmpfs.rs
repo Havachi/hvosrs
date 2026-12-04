@@ -280,35 +280,6 @@ impl Inode for DevInode {
 		}
 	}
 
-	fn readdir(self: Arc<Self>, index: u64) -> Result<Option<crate::vfs::dentry::VfsDirent>, KernelErrors> {
-				if self.is_file() {
-			return Err(KernelErrors::ENOTDIR);
-		}
-		if index == 0 {
-			return Ok(Some(VfsDirent::new(self.id, 0,  DirentTypes::Directory, String::from("."))))
-		} else if index == 1 {
-			return Ok(Some(VfsDirent::new(self.parent_id, 0,DirentTypes::Directory, String::from(".."))))
-		} else {
-			if let Some(d) = self.dir.as_ref() {
-				let parent = d.lock();
-				let ent = parent.iter().nth((index - 2) as usize);
-				if let Some((key, value)) = ent {
-					let dirent = VfsDirent::new(
-						value.id(),
-						0,
-						DirentTypes::from(value.itype()),
-						String::from(key.as_ref()),
-					);
-					drop(parent);
-					return Ok(Some(dirent))
-				} else {
-					return Ok(None);
-				}
-			}
-		}
-		Ok(None)
-	}
-
 	fn getdents(&self, offset: &mut u64, max_bytes: usize) -> Result<alloc::vec::Vec<u8>, KernelErrors> {
 		if !self.is_dir() {
 			return Err(KernelErrors::ENOTDIR);

@@ -1,5 +1,5 @@
 use core::{ptr::NonNull, str};
-use alloc::{slice, vec};
+use alloc::slice;
 use x86_64::{PhysAddr, VirtAddr, registers::control::Cr3, structures::paging::{Page, PageTableFlags, PhysFrame, Size4KiB}};
 use crate::{
 	arch::x86_64::{paging::{map_phys_page, switch_pml4}, syscall::SyscallFrame}, errno::KernelErrors::{self, EAGAIN, ENOMEM}, kstrace, memory::{PAGE_SIZE, USER_HEAP_RANGE, align_up_u64, allocate_n_pages, is_page_align, mmap::{MmapFlags, MmapProt, mmap_inner, munmap_inner}, pmm::PhysAllocator}, scheduler::{self, CURRENT_PID, PROCESS_TABLE, add_proc, alloc_fd, block_current, process::{self, find_zombie, fork_child_from, get_cwd, get_proc_pml4_addr, get_proc_vmas, has_waitable_child, reap, set_proc_vmas}, schedule, sleep_current, wake_by_blockedby, with_current_process}, syscalls::{
@@ -56,44 +56,50 @@ pub fn sys_read(fd: i32, user_buf: u64, count: usize) -> i64 {
 	let fd_idx = fd as usize;
 
 	loop {
-		let mut pt = PROCESS_TABLE.lock();
-		let pid = CURRENT_PID.load(core::sync::atomic::Ordering::Relaxed);
+		let mut file = {
+			let mut pt = PROCESS_TABLE.lock();
+			let pid = CURRENT_PID.load(core::sync::atomic::Ordering::Relaxed);
 
-		let Some(proc) = pt[pid as usize].as_mut() else {
-			return neg(KernelErrors::EINVAL);
-		};
-		if fd_idx >= proc.fd_table.len() {
-			return neg(KernelErrors::EBADF);
-		}
-		let Some(file) = proc.fd_table[fd_idx].as_mut() else {
-			return neg(KernelErrors::EBADF);
+			let Some(proc) = pt[pid as usize].as_mut() else {
+				return neg(KernelErrors::EINVAL);
+			};
+			if fd_idx >= proc.fd_table.len() {
+				return neg(KernelErrors::EBADF);
+			}
+			let Some(file) = proc.fd_table[fd_idx].as_ref() else {
+				return neg(KernelErrors::EBADF);
+			};
+			file.clone()
 		};
 
-		match vfs::read(file, &mut kbuf) {
+		match vfs::read(&mut file, &mut kbuf) {
 			Ok(n) => {
-				let itype = file.inode.itype();
-				drop(pt);
 				if n > 0 {
-					if itype == VfsInodeType::FIFO {
+					if file.inode.itype() == VfsInodeType::FIFO {
 						wake_by_blockedby(process::BlockedBy::Pipe);
 					}
 					if copy_to_user(user_buf, &kbuf[..n]).is_err() {
 						return neg(KernelErrors::EFAULT);
 					}
 				}
-			
 				return n as i64;
 			}
 			Err(EAGAIN) => {
 				if file.flags.contains(VfsFileOpenflags::O_NONBLOCK) {
-					drop(pt);
 					return neg(EAGAIN);
 				}
 				let reason = match file.inode.itype() {
 					VfsInodeType::FIFO => process::BlockedBy::Pipe,
-					_ => process::BlockedBy::Stdin
+					_ => match file.inode.read_wait() {
+						vfs::inode::ReadWait::Stdin => process::BlockedBy::Stdin,
+						vfs::inode::ReadWait::PtySlave(pty_index) => {
+							process::BlockedBy::PtySlaveRead { pty_index }
+						}
+						vfs::inode::ReadWait::PtyMaster(pty_index) => {
+							process::BlockedBy::PtyMasterRead { pty_index }
+						}
+					},
 				};
-				drop(pt);
 				block_current(reason);
 			}
 			Err(er) => return neg(er),
@@ -117,27 +123,28 @@ pub fn sys_write(fd: i32, user_buf: u64, count: usize) -> i64 {
 	let fd_idx = fd as usize;
 	let mut written = 0;
 	loop {
-		let mut pt = PROCESS_TABLE.lock();
-		let pid = CURRENT_PID.load(core::sync::atomic::Ordering::Relaxed);
-		let Some(proc) = pt[pid as usize].as_mut() else {
-			return neg(KernelErrors::EINVAL);
-		};
-		if fd_idx >= proc.fd_table.len() {
-			return neg(KernelErrors::EBADF);
-		}
-		let Some(file) = proc.fd_table[fd_idx].as_mut() else {
-			return neg(KernelErrors::EBADF);
+		let mut file = {
+			let mut pt = PROCESS_TABLE.lock();
+			let pid = CURRENT_PID.load(core::sync::atomic::Ordering::Relaxed);
+			let Some(proc) = pt[pid as usize].as_mut() else {
+				return neg(KernelErrors::EINVAL);
+			};
+			if fd_idx >= proc.fd_table.len() {
+				return neg(KernelErrors::EBADF);
+			}
+			let Some(file) = proc.fd_table[fd_idx].as_ref() else {
+				return neg(KernelErrors::EBADF);
+			};
+			file.clone()
 		};
 
-		let itype = file.inode.itype();
-		match vfs::write(file, &kbuf2[written..]) {
+		match vfs::write(&mut file, &kbuf2[written..]) {
 			Ok(n) => {
-				drop(pt);
 				if n == 0 {
 					return written as i64;
 				}
 				written += n;
-				if itype == VfsInodeType::FIFO {
+				if file.inode.itype() == VfsInodeType::FIFO {
 					wake_by_blockedby(process::BlockedBy::Pipe);
 				}
 				if written < count {
@@ -153,8 +160,7 @@ pub fn sys_write(fd: i32, user_buf: u64, count: usize) -> i64 {
 				}
 			},
 			Err(KernelErrors::EAGAIN) => {
-				if itype == VfsInodeType::FIFO {
-					drop(pt);
+				if file.inode.itype() == VfsInodeType::FIFO {
 					block_current(process::BlockedBy::Pipe);
 				} else {
 					return neg(KernelErrors::EAGAIN);
@@ -345,50 +351,40 @@ pub fn sys_munmap(addr: u64, length: u64) -> i64 {
 }
 
 
-pub fn sys_ioctl(fd: u64, request: u64, args: u64, buf: u64) -> i64 {
+pub fn sys_ioctl(fd: i32, request: u64, args: u64, user_buf: u64, count: usize) -> i64 {
+	if count > MAX_IO {
+		return neg(KernelErrors::EINVAL);
+	}
 
-	let file = match with_current_process(|p| {
-			p.fd_table[fd as usize].clone()
-		}).unwrap_or_else(|| None) {
-		Some(f) => f,
-		None => {
-			//kstrace!("ioctl({},{},{},{:#x}) = {}\n", fd, request, args, buf, neg(KernelErrors::EBADF));
-			return neg(KernelErrors::EBADF)
-		},
+	let mut kbuf = alloc::vec![0u8; count];
+	if count > 0 && copy_from_user_into(&mut kbuf, user_buf).is_err() {
+		return neg(KernelErrors::EFAULT);
+	}
+
+	let fd_idx = fd as usize;
+	let mut pt = PROCESS_TABLE.lock();
+	let pid = CURRENT_PID.load(core::sync::atomic::Ordering::Relaxed);
+	let Some(proc) = pt[pid as usize].as_mut() else {
+		return neg(KernelErrors::EINVAL);
+	};
+	if fd_idx >= proc.fd_table.len() {
+		return neg(KernelErrors::EBADF);
+	}
+	let Some(file) = proc.fd_table[fd_idx].as_mut() else {
+		return neg(KernelErrors::EBADF);
 	};
 
-	if file.inode.is_dir() {
-		//kstrace!("ioctl({},{},{},{:#x}) = {}\n", fd, request, args, buf, neg(KernelErrors::EISDIR));
-		return neg(KernelErrors::EISDIR);
-	}
-	
-	let mut kbuf = vec![0u8;4096];
-
-	if buf != 0 {
-		if let Err(e) = copy_from_user_into(&mut kbuf, buf) {
-			//kstrace!("ioctl({},{},{},{:#x}) = {}\n", fd, request, args, buf, e);
-			return e;
+	let ret = vfs::ioctl(file, request as u32, args as u32, &mut kbuf);
+	drop(pt);
+	match ret {
+		Ok(()) => {
+			if count > 0 && copy_to_user(user_buf, &kbuf).is_err() {
+				return neg(KernelErrors::EFAULT);
+			}
+			0
 		}
+		Err(e) => neg(e),
 	}
-
-	let ret = file.inode.clone().ioctl(request as u32, args as u32, &mut kbuf).map_err(neg);
-	
-	let copy_ret = if buf != 0 {
-		copy_to_user(buf, &kbuf)
-	} else {
-		Ok(())
-	};
-
-	let finalret = match ret {
-		Ok(_) => match copy_ret {
-			Ok(_) =>  0,
-			Err(e) => e,
-		},
-		Err(e) => e,
-	};
-
-	//kstrace!("ioctl({},{},{},{:#x}) = {}\n", fd, request, args, buf, finalret);
-	finalret
 }
 
 pub fn sys_mkdir(path_ptr: u64) -> i64 {
@@ -451,7 +447,6 @@ pub fn sys_execve(path_ptr: u64, argv_ptr: u64, envp_ptr: u64, frame: &mut Sysca
 		let path = str::from_utf8(&path_bytes).map_err(|_| KernelErrors::EINVAL)?;
 		let args = copy_user_args(argv_ptr, &path_bytes)?;
 		let env = copy_user_env(envp_ptr)?;
-		//TODO send something else that 777 for the mode
 		let mut file = vfs::open(path, VfsFileOpenflags::O_RDONLY.bits(), 0o777)?;
 		let elf_buf =  vfs::read_file_all(&mut file)?;
 		let current_pid = CURRENT_PID.load(core::sync::atomic::Ordering::Relaxed) as usize;
@@ -464,9 +459,13 @@ pub fn sys_execve(path_ptr: u64, argv_ptr: u64, envp_ptr: u64, frame: &mut Sysca
 		frame.rip_saved = entry;
 		frame.user_rsp = user_rsp;
 		frame.rax = 0;
-
+		kstrace!("execve({path}) = 0\n");
 		Ok(0)
-	}).unwrap_or_else(|e| neg(e))
+	}).unwrap_or_else(|e| {
+		let ret = neg(e);
+		kstrace!("execve -> {ret}\n");
+		ret
+	})
 }
 
 pub fn sys_exit(code: u64) -> ! {

@@ -2,7 +2,7 @@ use core::{fmt::{Debug, Display}, sync::atomic::AtomicU64};
 
 use alloc::{sync::Arc, vec::Vec};
 use x86_64::PhysAddr;
-use crate::{errno::KernelErrors, vfs::{InodeId, Stat, dentry::{VfsDentry, VfsDirent}, superblock::Statfs}};
+use crate::{errno::KernelErrors, kerror, vfs::{InodeId, Stat, dentry::{VfsDentry, VfsDirent}, superblock::Statfs}};
 
 //Start at one because 0 is root
 pub static NEXT_INO: AtomicU64 = AtomicU64::new(1);
@@ -31,6 +31,14 @@ impl Display for DeviceId {
 	}
 }
 
+/// Why a blocking `read` should sleep when the inode returns `EAGAIN`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ReadWait {
+	Stdin,
+	PtySlave(u32),
+	PtyMaster(u32),
+}
+
 pub trait Inode: Send + Sync + Debug {
 	fn lookup(self: Arc<Self>, name: &str, parent: Option<Arc<VfsDentry>>)	-> Result<Arc<VfsDentry>, KernelErrors>;
 	fn create(self: Arc<Self>, basename: &str, mode: u16) -> Result<Arc<dyn Inode>, KernelErrors>;
@@ -45,7 +53,6 @@ pub trait Inode: Send + Sync + Debug {
 	fn len(&self) -> usize;
 	fn itype(&self) -> VfsInodeType;
 	fn reset(&self) {}
-	fn readdir(self: Arc<Self>, index: u64) -> Result<Option<VfsDirent>, KernelErrors>;
 	fn getdents(&self, offset: &mut u64, max_bytes: usize) -> Result<Vec<u8>, KernelErrors>;
 	fn stat(&self) -> Result<Stat, KernelErrors>;
 	fn dev_id(&self) -> Option<DeviceId> {
@@ -54,7 +61,11 @@ pub trait Inode: Send + Sync + Debug {
 	fn insert_child(self: Arc<Self>, _name: &str, _child:Arc<dyn Inode>) -> Result<(), KernelErrors>{
 		Err(KernelErrors::ENOSYS)
 	}
+	fn read_wait(&self) -> ReadWait {
+		ReadWait::Stdin
+	}
 	fn ioctl(self: Arc<Self>, _request: u32, _arg: u32, _buf: &mut [u8]) -> Result<(), KernelErrors> {
+		kerror!("trait ioctl");
 		Err(KernelErrors::ENOTTY)
 	}
 	fn fb_pages(self: Arc<Self>) -> Option<(PhysAddr, usize)> {

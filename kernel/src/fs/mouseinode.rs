@@ -69,10 +69,6 @@ impl Inode for MouseInode {
 		Err(KernelErrors::EINVAL)
 	}
 
-	fn readdir(self: Arc<Self>, _: u64) -> Result<Option<crate::vfs::dentry::VfsDirent>, KernelErrors> {
-		Err(KernelErrors::EINVAL)
-	}
-
 	fn getdents(&self, _: &mut u64, _: usize) -> Result<alloc::vec::Vec<u8>, KernelErrors> {
 		Err(KernelErrors::EINVAL)
 	}

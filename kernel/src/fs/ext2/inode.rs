@@ -452,10 +452,6 @@ impl Inode for Ext2Vnode {
 		todo!()
 	}
 
-	fn readdir(self: alloc::sync::Arc<Self>, _: u64) -> Result<Option<crate::vfs::dentry::VfsDirent>, crate::errno::KernelErrors> {
-		todo!()
-	}
-
 	fn getdents(&self, offset: &mut u64, max_bytes: usize) -> Result<alloc::vec::Vec<u8>, crate::errno::KernelErrors> {
 
 		if !self.is_dir() {

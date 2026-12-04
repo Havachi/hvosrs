@@ -134,10 +134,6 @@ impl Inode for WmInode {
 		})
 	}
 
-	fn readdir(self: alloc::sync::Arc<Self>, _: u64) -> Result<Option<crate::vfs::dentry::VfsDirent>, crate::errno::KernelErrors> {
-		Err(KernelErrors::EINVAL)
-	}
-
 	fn getdents(&self, _: &mut u64, _: usize) -> Result<alloc::vec::Vec<u8>, crate::errno::KernelErrors> {
 		Err(KernelErrors::EINVAL)
 	}

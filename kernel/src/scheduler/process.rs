@@ -36,6 +36,8 @@ pub enum BlockedBy {
 	Stdin,
 	Child,
 	Pipe,
+	PtySlaveRead { pty_index: u32 },
+	PtyMasterRead { pty_index: u32 },
 }
 
 #[repr(C, packed)]

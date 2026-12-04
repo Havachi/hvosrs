@@ -21,12 +21,10 @@ impl WmConnection {
 		Ok(Self { fd })
 	}
    	pub fn create_window(&mut self, x:i32, y:i32, w:i32, h:i32, title:&[u8]) -> Result<WindowId, i64>{
-		println!("wm: create_window");
 		let mut t = [0u8; WM_TITLE_LEN];
 		let n = title.len().min(WM_TITLE_LEN);
 		t[..n].copy_from_slice(&title[..n]);
 		self.send(&WmRequest::CreateWindow { x, y, w, h, title: t })?;
-		println!("request sent");
 		loop {
 			match self.recv()? {
 				WmEvent::WindowCreated { id } => {return Ok(id)},
@@ -35,12 +33,10 @@ impl WmConnection {
 		}
 	}
     pub fn fill_rect(&mut self, win: WindowId, x: i32, y: i32, w: i32, h: i32, color: u32) -> Result<(), i64> {
-		println!("wm: fill_rect");
 		self.send(&WmRequest::FillRect { id: win, x, y, w, h, color })
 	}
 
     pub fn draw_text(&mut self, win: WindowId, x: i32, y: i32, text: &[u8], color: u32, scale: u32) -> Result<(), i64> {
-		println!("wm: draw_text");
 		let mut t = [0u8; WM_TEXT_LEN];
 		let n = text.len().min(WM_TEXT_LEN);
 		t[..n].copy_from_slice(&text[..n]);
@@ -48,12 +44,10 @@ impl WmConnection {
 	}
 
     pub fn present(&mut self, win: WindowId) -> Result<(), i64> {
-		println!("wm: present");
 		self.send(&WmRequest::Present { id: win })
 	}
 
     pub fn destroy_window(&mut self, win: WindowId) -> Result<(), i64> {
-		println!("wm: destroy_window");
 		self.send(&WmRequest::DestroyWindow { id: win })
 	}
 
@@ -94,8 +88,6 @@ impl WmConnection {
 
 	fn recv(&mut self) -> Result<WmEvent, i64> {
 		let mut buf = [0u8; size_of::<WmEvent>()];
-					
-		println!("stating recv");
 		loop {
 			let n = crate::read(self.fd, &mut buf);
 			if n < 0 {

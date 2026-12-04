@@ -104,9 +104,7 @@ impl Inode for PipeInode {
 	fn mknod(self: alloc::sync::Arc<Self>, _: &str, _: u16, _: crate::vfs::inode::DeviceId) -> Result<(), crate::errno::KernelErrors> {
 		return Err(KernelErrors::ENOTDIR);
 	}
-	fn readdir(self: alloc::sync::Arc<Self>, _: u64) -> Result<Option<crate::vfs::dentry::VfsDirent>, crate::errno::KernelErrors> {
-		return Err(KernelErrors::ENOTDIR);
-	}
+
 	fn getdents(&self, _: &mut u64, _: usize) -> Result<alloc::vec::Vec<u8>, crate::errno::KernelErrors> {
 		return Err(KernelErrors::ENOTDIR);
 	}

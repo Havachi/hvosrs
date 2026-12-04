@@ -117,7 +117,13 @@ pub fn handle_scancode(scancode: u8) -> Result<(), KernelErrors> {
         }
 
         let ch = kbd.to_ascii(key);
-        let ch_u8 = if ch == '\0' { 0 } else { ch as u8 };
+        let ch_u8 = if let Some(seq) = arrow_sequence(key) {
+            seq[2] | 0x80
+        } else if ch == '\0' {
+            0
+        } else {
+            ch as u8
+        };
 
         EVENT_RING.lock().push(InputEvent {
             key: ch_u8,

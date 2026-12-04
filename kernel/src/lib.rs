@@ -20,6 +20,7 @@ pub mod vfs;
 pub mod structures;
 pub mod time;
 pub mod cmos;
+pub mod tty;
 
 pub mod limine_requests {
 	use limine::{BaseRevision, RequestsEndMarker, RequestsStartMarker, request::*};

@@ -23,6 +23,7 @@ pub fn init(env: &mut Env) {
 
 #[unsafe(no_mangle)]
 extern "Rust" fn main(_: isize, _: *const *const u8) -> i32 {
+	println!("shell started");
 	let mut env = Env::default();
 	init(&mut env);
 	let mut line_buffer = Vec::with_capacity(1024);
@@ -88,6 +89,7 @@ extern "Rust" fn main(_: isize, _: *const *const u8) -> i32 {
 		line_buffer.clear();
 		cursor = 0;
 	}
+	exit(0);
 }
 
 fn repl(env: &mut Env, buf: &Vec<u8>) -> Result<(), i64> {
@@ -135,7 +137,7 @@ fn repl(env: &mut Env, buf: &Vec<u8>) -> Result<(), i64> {
 
 		let fret1 = fork();
 		if fret1 == 0 {
-			let dupret = dup2(write_fd as u64, 1);
+			let dupret = dup2(write_fd, 1);
 			if dupret < 0 {
 				eprintln!("error during dup: {}", errno_to_str(dupret));
 				exit(1);
@@ -146,7 +148,7 @@ fn repl(env: &mut Env, buf: &Vec<u8>) -> Result<(), i64> {
 		} else if fret1 > 0 {
 			let fret2 = fork();
 			if fret2 == 0 {
-				let dupret = dup2(read_fd as u64, 0);
+				let dupret = dup2(read_fd, 0);
 				if dupret < 0 {
 					eprintln!("error during dup: {}", errno_to_str(dupret));
 					exit(1);

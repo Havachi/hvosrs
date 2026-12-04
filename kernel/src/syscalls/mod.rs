@@ -32,7 +32,7 @@ const fn make_table() -> [SyscallFn; NR_SYSCALLS] {
 	t[SYS_MMAP] = |_,addr, length, prot, flags, fd, offset,_| sys_mmap(addr, length as usize, prot as i32, flags as i32, fd, offset);
 	t[SYS_MUNMAP] = |_,addr,length,_,_,_,_,_| sys_munmap(addr, length);
 	t[SYS_BRK] = |_,addr,_,_,_,_,_,_| sys_brk(addr);
-	t[SYS_IOCTL] = |_, fd, request, args, buf, _,_,_| sys_ioctl(fd, request, args, buf);
+	t[SYS_IOCTL] = |_, fd, request, args, buf, len,_,_| sys_ioctl(fd as i32, request, args, buf, len as usize);
 	t[SYS_PWRITE64] = |_, fd, buf, len, pos, _, _,_| sys_pwrite64(fd as i32, buf, len as usize, pos);
 	t[SYS_PIPE] = |_, fildes,_,_,_,_,_,_| sys_pipe(fildes);
 	t[SYS_DUP] = |_, old_fd, _, _,_,_,_,_| sys_dup(old_fd);

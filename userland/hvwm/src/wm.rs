@@ -17,6 +17,7 @@ pub struct ManagedWindow {
 	pub title: String,
 	pub color: u32,
 	pub ops: Vec<DrawOp>,
+	pub front: Vec<DrawOp>,
 	pub dirty: bool,
 }
 
@@ -77,6 +78,7 @@ impl WindowManager {
 					title,
 					color: 0x92839C,
 					ops: Vec::new(),
+					front: Vec::new(),
 					dirty: true,
 				};
 
@@ -113,7 +115,7 @@ impl WindowManager {
 			}
 			WmRequest::Present { id } => {
 				if let Some(win) = self.window_mut(id) {
-					//win.ops.clear();
+					win.front = core::mem::take(&mut win.ops);
 					win.dirty = true;
 				}
             }
@@ -205,11 +207,10 @@ impl WindowManager {
 				uhv::graphics::Color::black()
 			);
 			canvas.draw_text(&t);
-			for op in &win.ops{
+			for op in &win.front {
 				match op {
 					DrawOp::FillRect { x, y, w, h, color } => {
-						
-						canvas.fill_rect_at(win.x, win.y, *x, *y, *w, *h, *color)
+						canvas.fill_rect_at(win.x, win.y + TITLE_BAR_H, *x, *y, *w, *h, *color)
 					}
 					DrawOp::DrawText { .. } => {
 						draw_text_op(canvas, win.x, win.y+TITLE_BAR_H, op)

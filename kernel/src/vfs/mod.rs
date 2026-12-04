@@ -1,7 +1,7 @@
 use alloc::{string::String, sync::Arc, vec::Vec};
 use spin::RwLock;
 
-use crate::{drivers::block::DEV_MGR, errno::KernelErrors, fs::{self, devtmpfs::{CHAR_DEVICES, DEVTMPFS_NAME, }, eventinode::event0, fbinode::fb0, mouseinode::mouse0, ramfs::RAMFS_NAME, wminode::{WM_DEVICE, wm_device, wm_device_id}}, klog, kpanic, scheduler::process::get_cwd, vfs::{dentry::VfsDentry, file::{VfsFile, VfsFileOpenflags}, filesystem::{FST_REG, VFS_MOUNTS, VfsMount}, inode::{DeviceId, NEXT_INO, VfsInodeType}, path::{path_basename, path_parent, path_walk}}};
+use crate::{drivers::block::DEV_MGR, errno::KernelErrors, fs::{self, devtmpfs::{CHAR_DEVICES, DEVTMPFS_NAME, }, eventinode::event0, fbinode::fb0, mouseinode::mouse0, ramfs::RAMFS_NAME, wminode::{WM_DEVICE, wm_device, wm_device_id}}, klog, kpanic, ksprint, scheduler::process::get_cwd, tty::{master::PtyMasterInode, ptmx::{PTMX_INODE, PtmxInode, ptmx_id}, pts::pts_dir, pty::pty_registry}, vfs::{dentry::VfsDentry, file::{VfsFile, VfsFileOpenflags}, filesystem::{FST_REG, VFS_MOUNTS, VfsMount}, inode::{DeviceId, Inode, NEXT_INO, VfsInodeType}, path::{path_basename, path_parent, path_walk}}};
 
 static ROOT_DENTRY: RwLock<Option<Arc<VfsDentry>>> = RwLock::new(None);
 pub const MAX_EXEC_IMAGE: usize = 16 * 1024 * 1024;
@@ -61,6 +61,16 @@ pub fn init() {
 	devtmpfs_root.inode.clone()
 		.insert_child("mouse0", mouse0ino)
 		.expect("failed to register /dev/mouse0");
+
+	let ptmx = Arc::new(PtmxInode::new());
+	PTMX_INODE.call_once(|| ptmx.clone());
+	CHAR_DEVICES.lock().register(DeviceId { major: 13, minor: 63 }, ptmx.clone());
+	devtmpfs_root.inode.clone()
+		.insert_child("ptmx", ptmx)
+		.expect("failed to register /dev/ptmx");
+	devtmpfs_root.inode.clone()
+		.insert_child("pts", pts_dir().clone())
+		.expect("failed to register /dev/pts");
 
 	klog!("VFS init done");
 }
@@ -176,7 +186,15 @@ pub fn open(path: &str, flags: u32, mode: u16) -> Result<VfsFile, KernelErrors> 
         0
     };
 
-    Ok(VfsFile::new(dentry.inode.clone(), initial_offset, vfs_flags))
+	let inode: Arc<dyn Inode> = if dentry.inode.id() == ptmx_id() {
+		let pty = pty_registry().allocate()?;
+		pts_dir().add_slave(pty.index, pty.clone());
+		Arc::new(PtyMasterInode::new(pty)) as Arc<dyn Inode>
+	} else {
+		dentry.inode.clone()
+	};
+
+    Ok(VfsFile::new(inode, initial_offset, vfs_flags))
 }
 
 pub fn read(file: &mut VfsFile, buf: &mut [u8]) -> Result<usize, KernelErrors> {
@@ -321,6 +339,13 @@ pub fn unmount(target: &str) -> Result<(), KernelErrors> {
 	mount.root_dentry.clear_cache_recursive();
 
 	Ok(())
+}
+
+pub fn ioctl(file: &mut VfsFile, request: u32, arg: u32, buf: &mut [u8]) -> Result<(), KernelErrors> {
+	if file.inode.is_dir() {
+		return Err(KernelErrors::EISDIR);
+	}
+	file.inode.clone().ioctl(request, arg, buf)
 }
 
 pub fn mode_to_type(mode: u16) -> VfsInodeType {

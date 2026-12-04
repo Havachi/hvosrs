@@ -1,0 +1,360 @@
+#![no_std]
+#![no_main]
+extern crate alloc;
+use uhv::{ioctl::{TIOCGPTN, TIOCSWINSZ}, protocol::WmEvent, *};
+
+
+
+
+use alloc::{vec::Vec, vec};
+
+use crate::{VfsFileOpenflags, WmConnection, open};
+
+const COLS: usize = 100;
+const ROWS: usize = 37;
+const FONT_W: i32 = 8;
+const FONT_H: i32 = 8;
+const PAD: i32 = 4;
+
+#[derive(Clone, Copy)]
+struct Cell {
+	ch: u8,
+	fg: u32,
+}
+
+impl Cell {
+	const fn blank() -> Self {
+		Self { ch: b' ', fg: 0xFFFFFF }
+	}
+}
+
+enum AnsiState {
+	Normal,
+	Esc,
+	Csi,
+}
+
+struct Terminal {
+	wm: WmConnection,
+	win: u32,
+	master_fd: i64,
+	grid: Vec<Vec<Cell>>,
+	cursor_row: usize,
+	cursor_col: usize,
+	fg: u32,
+	ansi: AnsiState,
+	ansi_args: [u8; 16],
+	ansi_arg_len: usize,
+}
+
+impl Terminal {
+	fn new(wm:WmConnection, win: u32, master_fd: i64) -> Self {
+		Self {
+			wm, win, master_fd,
+			grid: vec![vec![Cell::blank(); COLS]; ROWS],
+			cursor_row: 0, cursor_col: 0,
+			fg: 0xFFFFFF,
+			ansi: AnsiState::Normal,
+			ansi_args: [0; 16],
+			ansi_arg_len: 0,
+		}
+	}
+
+    fn write_byte(&mut self, b: u8) {
+		match self.ansi {
+			AnsiState::Normal => {
+				if b == 0x1b {
+					self.ansi = AnsiState::Esc;
+					self.ansi_arg_len = 0;
+				} else {
+					self.write_plain(b);
+				}
+			}
+			AnsiState::Esc => {
+				self.ansi = if b == b'[' { AnsiState::Csi } else { AnsiState::Normal };
+			}
+			AnsiState::Csi => {
+				if (0x40..=0x7e).contains(&b) {
+					self.execute_csi(b);
+					self.ansi = AnsiState::Normal;
+				} else if self.ansi_arg_len < self.ansi_args.len() {
+					self.ansi_args[self.ansi_arg_len] = b;
+					self.ansi_arg_len += 1;
+				}
+			}
+		}
+    }
+
+	fn write_plain(&mut self, b: u8) {
+        match b {
+            b'\r' => { self.cursor_col = 0; }
+            b'\n' => { self.cursor_row += 1; self.cursor_col = 0; self.scroll_if_needed(); }
+			b'\t' => {
+				let stop = (self.cursor_col / 8 + 1) * 8;
+				self.cursor_col = stop.min(COLS - 1);
+			}
+            0x08 => {
+				if self.cursor_col > 0 { self.cursor_col -= 1; }
+				self.set_cell(b' ');
+			}
+            0x20..=0x7e => {
+                self.set_cell(b);
+                self.cursor_col += 1;
+                if self.cursor_col >= COLS {
+                    self.cursor_col = 0;
+                    self.cursor_row += 1;
+                    self.scroll_if_needed();
+                }
+            }
+            _ => {}
+        }
+	}
+
+	fn execute_csi(&mut self, terminator: u8) {
+		let mut args_buf = [0u8; 16];
+		let len = self.ansi_arg_len;
+		args_buf[..len].copy_from_slice(&self.ansi_args[..len]);
+		let args = &args_buf[..len];
+		match terminator {
+			b'm' => self.apply_sgr(args),
+			b'C' => {
+				self.cursor_col = (self.cursor_col + csi_count(args)).min(COLS - 1);
+			}
+			b'D' => {
+				self.cursor_col = self.cursor_col.saturating_sub(csi_count(args));
+			}
+			b'A' => {
+				self.cursor_row = self.cursor_row.saturating_sub(csi_count(args));
+			}
+			b'B' => {
+				self.cursor_row = (self.cursor_row + csi_count(args)).min(ROWS - 1);
+			}
+			b'H' => {
+				let (row, col) = csi_cursor(args);
+				self.cursor_row = row.min(ROWS - 1);
+				self.cursor_col = col.min(COLS - 1);
+			}
+			b'J' => {
+				for line in &mut self.grid {
+					line.fill(Cell::blank());
+				}
+			}
+			_ => {}
+		}
+	}
+
+	fn apply_sgr(&mut self, args: &[u8]) {
+		if args.is_empty() {
+			self.apply_sgr_code(0);
+			return;
+		}
+		let mut value: u16 = 0;
+		let mut seen = false;
+		for &b in args {
+			if b == b';' {
+				self.apply_sgr_code(if seen { value.min(255) as u8 } else { 0 });
+				value = 0;
+				seen = false;
+			} else if b.is_ascii_digit() {
+				seen = true;
+				value = value.saturating_mul(10).saturating_add((b - b'0') as u16);
+			}
+		}
+		self.apply_sgr_code(if seen { value.min(255) as u8 } else { 0 });
+	}
+
+	fn apply_sgr_code(&mut self, code: u8) {
+		match code {
+			0 | 39 => self.fg = 0xFFFFFF,
+			1 => {}
+			30..=37 => self.fg = VGA[(code - 30) as usize],
+			90..=97 => self.fg = VGA_BRIGHT[(code - 90) as usize],
+			_ => {}
+		}
+	}
+
+	fn set_cell(&mut self, ch: u8) {
+        if self.cursor_row < ROWS && self.cursor_col < COLS {
+            self.grid[self.cursor_row][self.cursor_col] = Cell { ch, fg: self.fg };
+        }
+    }
+
+    fn scroll_if_needed(&mut self) {
+        while self.cursor_row >= ROWS {
+            self.grid.remove(0);
+            self.grid.push(vec![Cell::blank(); COLS]);
+            self.cursor_row -= 1;
+        }
+    }
+
+    fn redraw(&mut self) -> Result<(), i64> {
+        let w = COLS as i32 * FONT_W;
+        let h = ROWS as i32 * FONT_H;
+        self.wm.fill_rect(self.win, 0, 0, w, h, 0x92839C)?;
+        for (row, line) in self.grid.iter().enumerate() {
+			let end = line.iter().rposition(|c| c.ch != b' ').map(|i| i + 1).unwrap_or(0);
+			let mut i = 0;
+			while i < end {
+				let color = line[i].fg;
+				let start = i;
+				i += 1;
+				while i < end && line[i].fg == color { i += 1; }
+				let bytes: Vec<u8> = line[start..i].iter().map(|c| c.ch).collect();
+                self.wm.draw_text(self.win, PAD + start as i32 * FONT_W, PAD + row as i32 * FONT_H,
+                                  &bytes, color, 1)?;
+			}
+        }
+        let cx = PAD + self.cursor_col as i32 * FONT_W;
+        let cy = PAD + self.cursor_row as i32 * FONT_H;
+        self.wm.fill_rect(self.win, cx, cy, FONT_W, FONT_H, 0xFFFFFF)?;
+		if self.cursor_row < ROWS && self.cursor_col < COLS {
+			let ch = self.grid[self.cursor_row][self.cursor_col].ch;
+			if ch != b' ' {
+				self.wm.draw_text(self.win, cx, cy, &[ch], 0x000000, 1)?;
+			}
+		}
+        self.wm.present(self.win)?;
+        Ok(())
+    }
+
+    fn pump_pty(&mut self) -> Result<(), i64> {
+        let mut buf = [0u8; 256];
+        let mut got = false;
+        loop {
+            let n = read(self.master_fd, &mut buf);
+            if n <= 0 { break; }
+            got = true;
+            for &b in &buf[..n as usize] { self.write_byte(b); }
+        }
+        if got { self.redraw()?; }
+        Ok(())
+    }
+
+    fn handle_key(&mut self, ch: u32, pressed: bool) -> Result<(), i64> {
+        if !pressed { return Ok(()); }
+        if (0xC1..=0xC4).contains(&ch) {
+            write(self.master_fd, &[0x1b, b'[', (ch as u8) & 0x7F]);
+            return Ok(());
+        }
+        let c = match char::from_u32(ch) { Some(c) => c, None => return Ok(()) };
+        let byte = c as u8;
+        match byte {
+            b'\n' | b'\r' => { write(self.master_fd, &[b'\n']); }
+            0x08 | 0x7f => { write(self.master_fd, &[0x08]); }
+            b'\t' | 0x20..=0x7e => { write(self.master_fd, &[byte]); }
+            _ => {}
+        }
+        Ok(())
+    }
+}
+
+const VGA: [u32; 8] = [
+	0x000000, 0xAA0000, 0x00AA00, 0xAA5500, 0x0000AA, 0xAA00AA, 0x00AAAA, 0xAAAAAA,
+];
+const VGA_BRIGHT: [u32; 8] = [
+	0x555555, 0xFF5555, 0x55FF55, 0xFFFF55, 0x5555FF, 0xFF55FF, 0x55FFFF, 0xFFFFFF,
+];
+
+fn csi_count(args: &[u8]) -> usize {
+	let mut n: usize = 0;
+	let mut seen = false;
+	for &b in args {
+		if b.is_ascii_digit() {
+			seen = true;
+			n = n.saturating_mul(10).saturating_add((b - b'0') as usize);
+		} else {
+			break;
+		}
+	}
+	if !seen || n == 0 { 1 } else { n }
+}
+
+fn csi_cursor(args: &[u8]) -> (usize, usize) {
+	let mut row: usize = 1;
+	let mut col: usize = 1;
+	if let Some(idx) = args.iter().position(|b| *b == b';') {
+		row = csi_count(&args[..idx]);
+		col = csi_count(&args[idx + 1..]);
+	} else if !args.is_empty() {
+		row = csi_count(args);
+	}
+	(row.saturating_sub(1), col.saturating_sub(1))
+}
+
+
+#[unsafe(no_mangle)]
+extern "Rust" fn main(_: isize, _: *const *const u8) -> i32 {
+    println!("term started");
+	let master = open(
+		b"/dev/ptmx\0",
+		(VfsFileOpenflags::O_RDWR | VfsFileOpenflags::O_NONBLOCK).bits() as u64,
+	);
+	if master < 0 { return -1; }
+    let mut idx_buf = [0u8;4];
+    let rret = ioctl(master, TIOCGPTN, 0, &mut idx_buf);
+    if  rret < 0 {
+        return -1;
+    }
+    let index = u32::from_le_bytes(idx_buf);
+    let mut ws_buf = [0u8; 8];
+    ws_buf[0..2].copy_from_slice(&(ROWS as u16).to_le_bytes());
+    ws_buf[2..4].copy_from_slice(&(ROWS as u16).to_le_bytes());
+    ioctl(master, TIOCSWINSZ, 0, &mut ws_buf);
+
+    let pid = fork();
+    if pid == 0 {
+        let slave_path = alloc::format!("/dev/pts/{}\0", index);
+        let slave = open(slave_path.as_bytes(), VfsFileOpenflags::O_RDWR.bits() as u64);
+        if slave < 0 { eprintln!("/dev/pts/{} not found", index);exit(1); }
+        dup2(slave, 0);
+        dup2(slave, 1);
+        dup2(slave, 2);
+        close(slave);
+        close(master);
+        execve(b"/bin/shell", core::ptr::null(), core::ptr::null());
+        exit(1)
+    }
+
+    let Ok(mut wm)  = WmConnection::connect() else {
+        return -1;
+    };
+
+    let Ok(win) = wm.create_window(50, 50,
+        COLS as i32 * FONT_W + 2 * PAD, 
+        ROWS as i32 * FONT_H + 2 * PAD,
+        b"hvterm",
+    ) else { return -1; };
+
+    let mut term = Terminal::new(wm, win, master);
+
+    if let Err(term_err) = term.redraw() {
+        return term_err as i32;
+    }
+
+    loop {
+
+
+        loop {
+            match term.wm.poll_event() {
+                Ok(Some(WmEvent::Key { code, pressed })) => {
+                    if let Err(err) = term.handle_key(code, pressed) {
+                        return err as i32;
+                    }
+                }
+                Ok(Some(WmEvent::CloseRequested { .. })) => {
+                    let _ = term.wm.destroy_window(win);
+                    return 0;
+                }
+                Ok(Some(_)) | Ok(None) => break,
+                Err(_) => {
+                    let _ = term.wm.destroy_window(win);
+                    return 0;
+                }
+            }
+        }
+        if let Err(err) = term.pump_pty() {
+            return err as i32;
+        }
+        nanosleep(0, 4_000_000);
+    }
+}
