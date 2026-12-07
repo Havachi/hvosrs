@@ -23,7 +23,6 @@ pub fn init(env: &mut Env) {
 
 #[unsafe(no_mangle)]
 extern "Rust" fn main(_: isize, _: *const *const u8) -> i32 {
-	println!("shell started");
 	let mut env = Env::default();
 	init(&mut env);
 	let mut line_buffer = Vec::with_capacity(1024);
@@ -89,7 +88,6 @@ extern "Rust" fn main(_: isize, _: *const *const u8) -> i32 {
 		line_buffer.clear();
 		cursor = 0;
 	}
-	exit(0);
 }
 
 fn repl(env: &mut Env, buf: &Vec<u8>) -> Result<(), i64> {

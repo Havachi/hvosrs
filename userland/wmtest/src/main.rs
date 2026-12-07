@@ -28,7 +28,6 @@ extern "Rust" fn main(_: isize, _: *const *const u8) -> i32 {
         nanosleep(0, 16_000_000);
     }
 
-
     let _ = wm.destroy_window(win_id);
     0
 }

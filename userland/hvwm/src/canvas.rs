@@ -1,6 +1,6 @@
 use alloc::vec;
 use alloc::vec::Vec;
-use uhv::graphics::font_8x8_glyph;
+use uhv::graphics::{Color, font_8x8_glyph};
 pub struct Canvas {
 	pub width: usize,
 	pub height: usize,
@@ -88,4 +88,65 @@ impl Canvas {
             }
         }
     }
+
+	pub fn draw_line(&mut self, line: &uhv::graphics::Line) {
+		
+		if (line.end_y - line.origin_y).abs() < (line.end_x - line.origin_x).abs() {
+			if line.origin_x > line.end_x {
+				self.plot_line_low(line.end_x, line.end_y, line.origin_x, line.origin_y, line.color);
+			} else {
+				self.plot_line_low(line.origin_x, line.origin_y, line.end_x, line.end_y,line.color);
+			} 
+		} else {
+			if line.origin_y > line.end_y {
+				self.plot_line_high(line.end_x, line.end_y, line.origin_x, line.origin_y, line.color);
+			} else {
+				self.plot_line_high(line.origin_x, line.origin_y, line.end_x, line.end_y,line.color);
+			}
+		}
+	}
+
+	fn plot_line_low(&mut self, x0: i32, y0: i32, x1: i32, y1: i32, fill: Color) {
+		let dx = x1 - x0;
+		let mut dy = y1 - y0;
+		let mut yi = 1;
+		if dy < 0 {
+			yi = -1;
+			dy = -dy;
+		}
+		let mut d = (2 * dy) - dx;
+		let mut y = y0;
+
+		for x in x0..=x1 {
+			self.put(x, y, fill.as_u32());
+			if d > 0 {
+				y += yi;
+				d += 2* (dy - dx)
+			} else {
+				d += 2*dy;
+			}
+		}
+	}
+
+	fn plot_line_high(&mut self, x0: i32, y0: i32, x1: i32, y1: i32, fill: Color) {
+		let mut dx = x1 - x0;
+		let dy = y1 - y0;
+		let mut xi = 1;
+		if dx < 0 {
+			xi = -1;
+			dx = -dx;
+		}
+		let mut d = (2 * dx) - dy;
+		let mut x = x0;
+
+		for y in y0..=y1 {
+			self.put(x, y, fill.as_u32());
+			if d > 0 {
+				x += xi;
+				d += 2 * (dx - dy)
+			} else {
+				d += 2*dx;
+			}
+		}
+	}
 }

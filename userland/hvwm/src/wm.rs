@@ -1,5 +1,5 @@
 use alloc::{string::String, vec::Vec};
-use uhv::{println, protocol::{WmEvent, WmRequest}};
+use uhv::{graphics::{Color, Line, Rect}, protocol::{WmEvent, WmRequest}};
 
 use crate::canvas::Canvas;
 
@@ -19,11 +19,14 @@ pub struct ManagedWindow {
 	pub ops: Vec<DrawOp>,
 	pub front: Vec<DrawOp>,
 	pub dirty: bool,
+	pub close_btn: Rect
 }
+
 
 pub enum DrawOp {
 	FillRect { x: i32, y: i32, w: i32, h: i32, color: u32 },
 	DrawText { x: i32, y: i32, text:String, color: u32, scale: u32 },
+	DrawLine { x0: i32, y0: i32, x1: i32, y1: i32, w:u32, color: u32 },
 }
 
 
@@ -45,6 +48,7 @@ struct DragState {
     grab_dy: i32,
 }
 
+
 impl WindowManager {
 	pub fn new(screen_w: i32, screen_h: i32) -> Self {
 		Self {
@@ -56,7 +60,7 @@ impl WindowManager {
 			cursor_y: screen_h / 2,
 			prev_left: false,
 			screen_w,
-			screen_h
+			screen_h,
 		}
 	}
 	
@@ -76,10 +80,11 @@ impl WindowManager {
 					w: w.max(50),
 					h: h.max(TITLE_BAR_H + 10),
 					title,
-					color: 0x92839C,
+					color: 0x696969,
 					ops: Vec::new(),
 					front: Vec::new(),
 					dirty: true,
+					close_btn: Rect::new((x + w.max(50)) - 15, (y + TITLE_BAR_H) - 15, 14, 14)
 				};
 
 				self.windows.push(win);
@@ -99,6 +104,7 @@ impl WindowManager {
 					}
 				}
 			}
+			
 
 			WmRequest::DrawText { id, x, y, text, color, scale } => {
 				if let Some(win) = self.window_mut(id) {
@@ -119,6 +125,14 @@ impl WindowManager {
 					win.dirty = true;
 				}
             }
+			WmRequest::DrawLine { id, x0, y0, x1, y1, w, color } => {
+				if let Some(win) = self.window_mut(id) {
+					if win.owner == client {
+						win.ops.push(DrawOp::DrawLine { x0, y0, x1, y1, w, color });
+						win.dirty = true;
+					}
+				}
+			}
 		}
 	}
 
@@ -141,6 +155,9 @@ impl WindowManager {
 				let win = self.windows.remove(idx);
 				self.windows.push(win);
 				self.focus(win_id, owner, &mut reply);
+				if self.on_close_btn(win_id, cx, cy) {
+					reply(owner, WmEvent::CloseRequested { id: win_id });
+				}
 				if self.in_title_bar(win_id, cx, cy) {
 					let win = self.window_ref(win_id).unwrap();
 					self.drag = Some(DragState {
@@ -199,6 +216,7 @@ impl WindowManager {
 			//if !win.dirty {continue;}
 			canvas.fill_rect(win.x, win.y, win.w, win.h, win.color);
 			let tb = lighten(win.color, 5);
+			//Draw the title bar
 			canvas.fill_rect(win.x, win.y, win.w, TITLE_BAR_H, tb);
 			let t = uhv::graphics::Text::new(
 				win.title.clone(), 
@@ -206,7 +224,15 @@ impl WindowManager {
 				win.y + (TITLE_BAR_H - 8) / 2, 
 				uhv::graphics::Color::black()
 			);
+			//draw the title bar text
 			canvas.draw_text(&t);
+			//Draw the title bar buttons
+			//close btn
+			win.close_btn.set_pos((win.x + win.w) - 15, (win.y + TITLE_BAR_H) - 15);
+			canvas.fill_rect(win.close_btn.x(), win.close_btn.y(), win.close_btn.w(), win.close_btn.h(), Color::red().as_u32());
+			canvas.draw_line(&Line::new(win.close_btn.x()+5, win.close_btn.y()+5, (win.close_btn.x() + win.close_btn.w())-5, (win.close_btn.y()+win.close_btn.h())-5));
+			canvas.draw_line(&Line::new((win.close_btn.x() + win.close_btn.w())-5, win.close_btn.y()+5, win.close_btn.x()+5, (win.close_btn.y()+win.close_btn.h())-5));
+
 			for op in &win.front {
 				match op {
 					DrawOp::FillRect { x, y, w, h, color } => {
@@ -214,6 +240,9 @@ impl WindowManager {
 					}
 					DrawOp::DrawText { .. } => {
 						draw_text_op(canvas, win.x, win.y+TITLE_BAR_H, op)
+					}
+					DrawOp::DrawLine { .. } => {
+						draw_line_op(canvas, win.x, win.y, op)
 					}
 				}
 			}
@@ -226,9 +255,25 @@ impl WindowManager {
 
 	fn draw_cursor(&self, canvas: &mut Canvas) {
 		let (x,y) = (self.cursor_x, self.cursor_y);
-		for i in 0..8 {
-			canvas.put(x + i, y, 0xFFFFFF);
-			canvas.put(x, y + i, 0xFFFFFF);
+		let s = 2;
+		let points = [
+			(x,y),
+			(x,y + 8 * s),
+			(x + 2 * s, y + 6 * s),
+			(x + 4 * s, y + 11 * s),
+			(x + 6 * s, y + 10 * s),
+			(x + 4 * s, y + 6 * s),
+			(x + 6 * s, y + 6 * s)
+		];
+
+		for i in 0..points.len(){
+			
+			let startx = points[i].0;
+			let starty = points[i].1;
+			let endx = points[(i+1) % points.len()].0;
+			let endy = points[(i+1) % points.len()].1;
+			let ln = Line::new(startx, starty, endx, endy).with_color(Color::white());
+			canvas.draw_line(&ln);
 		}
 	}
 
@@ -276,6 +321,13 @@ impl WindowManager {
 		}
 	}
 
+	fn on_close_btn(&self, id:u32, x:i32, y: i32) -> bool {
+		match self.window_ref(id) {
+			Some(w) => y >= w.close_btn.y() && y < w.close_btn.y() + TITLE_BAR_H && x >= w.close_btn.x() && x < w.close_btn.x() + w.close_btn.w(),
+			None => false,
+		}
+	}
+
 	pub fn focused(&self) -> Option<u32> {
 		self.focused
 	}
@@ -306,4 +358,18 @@ fn draw_text_op(canvas: &mut Canvas, ox: i32, oy: i32, op: &DrawOp) {
         ).with_scale(*scale);
         canvas.draw_text(&t);
     }
+}
+
+
+fn draw_line_op(canvas: &mut Canvas, ox: i32, oy: i32, op: &DrawOp) {
+	if let DrawOp::DrawLine { x0, y0, x1, y1, w, color } = op {
+		let line = uhv::graphics::Line::new(
+			ox + x0, 
+			oy + y0, 
+			ox + x1, 
+			oy + y1
+		).with_color(Color::from_u32(*color)).with_width(*w);
+		canvas.draw_line(&line)
+	}
+
 }

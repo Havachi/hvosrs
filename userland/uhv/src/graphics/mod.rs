@@ -175,3 +175,27 @@ impl Text {
 		lines * 8 * self.scale as i32
 	}
 }
+
+
+pub struct Line {
+	pub origin_x: i32,
+	pub origin_y: i32,
+	pub end_x: i32,
+	pub end_y: i32,
+	pub color: Color,
+	pub width: u32,
+}
+
+impl Line {
+	pub fn new(origin_x: i32, origin_y:i32, end_x:i32, end_y: i32) -> Self {
+		Self { origin_x, origin_y, end_x, end_y, color: Color::black(), width:1 }
+	}
+	pub fn with_width(mut self, width: u32) -> Self {
+		self.width = width;
+		self
+	}
+	pub fn with_color(mut self, color: Color) -> Self {
+		self.color = color;
+		self
+	}
+}

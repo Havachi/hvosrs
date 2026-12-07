@@ -7,6 +7,7 @@ pub mod api;
 pub type WindowId = u32;
 pub const WM_TITLE_LEN: usize = 64;
 pub const WM_TEXT_LEN: usize = 128;
+#[derive(Debug, Clone)]
 pub struct WmConnection {
 	fd: i64,
 }
@@ -41,6 +42,10 @@ impl WmConnection {
 		let n = text.len().min(WM_TEXT_LEN);
 		t[..n].copy_from_slice(&text[..n]);
 		self.send(&WmRequest::DrawText { id: win, x, y, text: t, color, scale })
+	}
+
+	pub fn draw_line(&mut self, win: WindowId, x0:i32, y0:i32, x1:i32, y1:i32, color: u32, width:u32) -> Result<(), i64> {
+		self.send(&WmRequest::DrawLine { id: win, x0, y0, x1, y1, w:width, color })
 	}
 
     pub fn present(&mut self, win: WindowId) -> Result<(), i64> {

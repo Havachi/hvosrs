@@ -3,7 +3,8 @@
 extern crate alloc;
 use uhv::{ioctl::{TIOCGPTN, TIOCSWINSZ}, protocol::WmEvent, *};
 
-
+pub const BACKGROUND_COLOR: u32 = 0x262427;
+pub const FOREGROUND_COLOR: u32 = 0xfcfcfa;
 
 
 use alloc::{vec::Vec, vec};
@@ -24,7 +25,7 @@ struct Cell {
 
 impl Cell {
 	const fn blank() -> Self {
-		Self { ch: b' ', fg: 0xFFFFFF }
+		Self { ch: b' ', fg: FOREGROUND_COLOR }
 	}
 }
 
@@ -53,7 +54,7 @@ impl Terminal {
 			wm, win, master_fd,
 			grid: vec![vec![Cell::blank(); COLS]; ROWS],
 			cursor_row: 0, cursor_col: 0,
-			fg: 0xFFFFFF,
+			fg: FOREGROUND_COLOR,
 			ansi: AnsiState::Normal,
 			ansi_args: [0; 16],
 			ansi_arg_len: 0,
@@ -165,7 +166,7 @@ impl Terminal {
 
 	fn apply_sgr_code(&mut self, code: u8) {
 		match code {
-			0 | 39 => self.fg = 0xFFFFFF,
+			0 | 39 => self.fg = FOREGROUND_COLOR,
 			1 => {}
 			30..=37 => self.fg = VGA[(code - 30) as usize],
 			90..=97 => self.fg = VGA_BRIGHT[(code - 90) as usize],
@@ -190,7 +191,7 @@ impl Terminal {
     fn redraw(&mut self) -> Result<(), i64> {
         let w = COLS as i32 * FONT_W;
         let h = ROWS as i32 * FONT_H;
-        self.wm.fill_rect(self.win, 0, 0, w, h, 0x92839C)?;
+        self.wm.fill_rect(self.win, 0, 0, w + 2*PAD, h+2*PAD, BACKGROUND_COLOR)?;
         for (row, line) in self.grid.iter().enumerate() {
 			let end = line.iter().rposition(|c| c.ch != b' ').map(|i| i + 1).unwrap_or(0);
 			let mut i = 0;
@@ -206,11 +207,11 @@ impl Terminal {
         }
         let cx = PAD + self.cursor_col as i32 * FONT_W;
         let cy = PAD + self.cursor_row as i32 * FONT_H;
-        self.wm.fill_rect(self.win, cx, cy, FONT_W, FONT_H, 0xFFFFFF)?;
+        self.wm.fill_rect(self.win, cx, cy, FONT_W, FONT_H, FOREGROUND_COLOR)?;
 		if self.cursor_row < ROWS && self.cursor_col < COLS {
 			let ch = self.grid[self.cursor_row][self.cursor_col].ch;
 			if ch != b' ' {
-				self.wm.draw_text(self.win, cx, cy, &[ch], 0x000000, 1)?;
+				self.wm.draw_text(self.win, cx, cy, &[ch], FOREGROUND_COLOR, 1)?;
 			}
 		}
         self.wm.present(self.win)?;
@@ -249,10 +250,10 @@ impl Terminal {
 }
 
 const VGA: [u32; 8] = [
-	0x000000, 0xAA0000, 0x00AA00, 0xAA5500, 0x0000AA, 0xAA00AA, 0x00AAAA, 0xAAAAAA,
+	0x262427, 0xff7272, 0xbcdf59, 0xffca58, 0x49cae4, 0xa093e2, 0xaee8f4, 0xfcfcfa,
 ];
 const VGA_BRIGHT: [u32; 8] = [
-	0x555555, 0xFF5555, 0x55FF55, 0xFFFF55, 0x5555FF, 0xFF55FF, 0x55FFFF, 0xFFFFFF,
+	0x262427, 0xff666d, 0xb3e03a, 0xffc739, 0x00cde8, 0xa392e8, 0x9deaf6, 0xfcfcfa,
 ];
 
 fn csi_count(args: &[u8]) -> usize {
@@ -319,9 +320,9 @@ extern "Rust" fn main(_: isize, _: *const *const u8) -> i32 {
         return -1;
     };
 
-    let Ok(win) = wm.create_window(50, 50,
+    let Ok(win) = wm.create_window(20, 20,
         COLS as i32 * FONT_W + 2 * PAD, 
-        ROWS as i32 * FONT_H + 2 * PAD,
+        (ROWS as i32 + 2) * FONT_H + 2 * PAD,
         b"hvterm",
     ) else { return -1; };
 
@@ -331,9 +332,8 @@ extern "Rust" fn main(_: isize, _: *const *const u8) -> i32 {
         return term_err as i32;
     }
 
+
     loop {
-
-
         loop {
             match term.wm.poll_event() {
                 Ok(Some(WmEvent::Key { code, pressed })) => {
@@ -355,6 +355,7 @@ extern "Rust" fn main(_: isize, _: *const *const u8) -> i32 {
         if let Err(err) = term.pump_pty() {
             return err as i32;
         }
+        
         nanosleep(0, 4_000_000);
     }
 }
