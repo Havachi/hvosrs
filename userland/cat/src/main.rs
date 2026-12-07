@@ -1,7 +1,7 @@
 #![no_std]
 #![no_main]
 extern crate alloc;
-use alloc::{string::String, vec::Vec};
+use alloc::{vec, vec::Vec};
 use uhv::*;
 
 ///
@@ -41,6 +41,22 @@ extern "Rust" fn main(argc: isize, _argv: *const *const u8) -> i32 {
         let mut files = Vec::new();
         while let Some(f) = args.next() {
             files.push(f);
+        }
+
+        for file in files {
+            let fd = open(file.as_bytes(), VfsFileOpenflags::O_RDONLY.bits() as u64);
+            if fd < 0 {
+                eprint!("cat: {}: {}", file, errno_to_str(fd))
+            }
+            let mut stat = Stat {..Default::default()};
+            fstat(fd, unsafe { core::slice::from_raw_parts_mut(&mut stat as *mut Stat as *mut u8 , size_of::<Stat>()) });
+            let sz = stat.st_size as usize;
+            let mut buf = vec![0u8; sz];
+            let ret = read(fd, &mut buf);
+            if ret < 0 {
+                eprint!("cat: {}: {}", file, errno_to_str(fd))
+            }
+            write(1, &buf);
         }
     };
     0

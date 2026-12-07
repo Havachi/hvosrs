@@ -109,6 +109,9 @@ impl Inode for PipeInode {
 		return Err(KernelErrors::ENOTDIR);
 	}
 
+	fn set_len(&self, _: usize) -> Result<(), KernelErrors> {
+		return Err(KernelErrors::EINVAL);
+	}
 }
 
 #[derive(Debug)]

@@ -79,6 +79,10 @@ impl Inode for FbInode {
 		let fbdev = FBDEV.lock();
 		Some((fbdev.back_buffer_phys(), fbdev.back_buffer_frames()))
 	}
+
+	fn set_len(&self, _: usize) -> Result<(), KernelErrors> {
+		return Err(KernelErrors::EINVAL);
+	}
 }
 
 

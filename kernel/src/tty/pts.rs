@@ -86,6 +86,7 @@ impl Inode for PtsDirInode {
 	fn read_at(self: Arc<Self>, _: u64, _: &mut[u8]) -> Result<usize, KernelErrors> {Err(KernelErrors::EINVAL)}
 	fn write_at(self: Arc<Self>, _: u64, _: &[u8]) -> Result<usize, KernelErrors> {Err(KernelErrors::EINVAL)}
 	fn statfs(&self) -> Result<crate::vfs::superblock::Statfs, KernelErrors> {Err(KernelErrors::EINVAL)}
+	fn set_len(&self, _: usize) -> Result<(), KernelErrors> { Err(KernelErrors::EINVAL) }
 }
 
 #[derive(Debug)]
@@ -161,5 +162,6 @@ impl Inode for PtySlaveInode {
 	fn mkdir(self: Arc<Self>, _: &str, _: u16) -> Result<Arc<dyn Inode>, KernelErrors> { Err(KernelErrors::EINVAL) }
 	fn statfs(&self) -> Result<crate::vfs::superblock::Statfs, KernelErrors> { Err(KernelErrors::EINVAL) }
 	fn getdents(&self, _: &mut u64, _: usize) -> Result<Vec<u8>, KernelErrors> { Err(KernelErrors::EINVAL) }
+	fn set_len(&self, _: usize) -> Result<(), KernelErrors> { Err(KernelErrors::EINVAL) }
 }
 

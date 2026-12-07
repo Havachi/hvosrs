@@ -165,6 +165,15 @@ impl Inode for RamFsInode {
 	fn len(&self) -> usize {
 		self.size.load(core::sync::atomic::Ordering::Relaxed)
 	}
+	fn set_len(&self, length: usize) -> Result<(), KernelErrors> {
+		if self.is_dir() {
+			return Err(KernelErrors::EISDIR);
+		}
+		let mut data = self.file.as_ref().ok_or(EINVAL)?.lock();
+		data.resize(length, 0);
+		self.size.store(data.len(), core::sync::atomic::Ordering::Release);
+		Ok(())
+	}
 
 	fn itype(&self) -> VfsInodeType {
 		self.vtype

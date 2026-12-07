@@ -68,8 +68,12 @@ extern "Rust" fn main(_: isize, _: *const *const u8) -> i32 {
 	let mut req_buf = [0u8; 4 + core::mem::size_of::<WmRequest>()];
 	let (mut cx, mut cy) = (fb.fb_width as i32 / 2, fb.fb_height as i32 / 2);
 	let mut left = false;
-	
+	const FRAME_MS: u64 = 16;
+	wm.compose(&mut canvas);
+	fb.present(canvas.as_slice());
+
 	loop {
+		let frame_start = mono_ms();
 		loop {
 			let r = ioctl(wm_fd, WM_IOCTL_POP_REQUEST, 0, &mut req_buf);
 			if r < 0 {break;}
@@ -79,6 +83,8 @@ extern "Rust" fn main(_: isize, _: *const *const u8) -> i32 {
 			};
 			wm.handle_request(client, req, |cid, evt| push_event(wm_fd, cid, &evt));
 		}
+		let prev_cx = cx;
+		let prev_cy = cy;
 		poll_mouse(mouse_fd, &mut cx, &mut cy, &mut left, fb.fb_width as i32, fb.fb_height as i32);
 		poll_keyboard(kbd_fd, &mut |ch, pressed| {
 			if !pressed { return; }
@@ -90,12 +96,22 @@ extern "Rust" fn main(_: isize, _: *const *const u8) -> i32 {
 		});
 
 		wm.route_input(cx, cy, left, |cid, evt| push_event(wm_fd, cid, &evt));
-		wm.compose(&mut canvas);
-
-		fb.present(canvas.as_slice());
-		nanosleep(0, 16_000_000);
+		if wm.any_dirty() || cx != prev_cx || cy != prev_cy {
+			wm.compose(&mut canvas);
+			fb.present(canvas.as_slice());
+		}
+		let elapsed = mono_ms().saturating_sub(frame_start);
+		if elapsed < FRAME_MS {
+			nanosleep(0, ((FRAME_MS - elapsed) as i64) * 1_000_000);
+		}
 	}
 	0  
+}
+
+fn mono_ms() -> u64 {
+	let mut time = SysTime::default();
+	let _ = sys_clock_gettime(1, &mut time);
+	time.millis
 }
 
 fn push_event(wm_fd: i64, client: u32, evt: &WmEvent){

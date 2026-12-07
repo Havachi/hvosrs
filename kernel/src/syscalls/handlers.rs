@@ -1,10 +1,10 @@
-use core::{ptr::NonNull, str};
+use core::str;
 use alloc::slice;
 use x86_64::{PhysAddr, VirtAddr, registers::control::Cr3, structures::paging::{Page, PageTableFlags, PhysFrame, Size4KiB}};
 use crate::{
-	arch::x86_64::{paging::{map_phys_page, switch_pml4}, syscall::SyscallFrame}, errno::KernelErrors::{self, EAGAIN, ENOMEM}, kstrace, memory::{PAGE_SIZE, USER_HEAP_RANGE, align_up_u64, allocate_n_pages, is_page_align, mmap::{MmapFlags, MmapProt, mmap_inner, munmap_inner}, pmm::PhysAllocator}, scheduler::{self, CURRENT_PID, PROCESS_TABLE, add_proc, alloc_fd, block_current, process::{self, find_zombie, fork_child_from, get_cwd, get_proc_pml4_addr, get_proc_vmas, has_waitable_child, reap, set_proc_vmas}, schedule, sleep_current, wake_by_blockedby, with_current_process}, syscalls::{
-		copy_user_args, copy_user_env, user_access::{copy_from_user, copy_from_user_into, copy_to_user, copy_user_cstr},
-	}, time::{BOOT_EPOCH, EPOCH, SysTime, Timespec}, vfs::{self, SeekOrigin, file::{AT_FDCWD, VfsFile, VfsFileOpenflags}, get_root_dentry, inode::VfsInodeType, lookup, mkdir, path::{is_absolute, path_basename, path_parent, path_walk}},
+	arch::x86_64::{paging::{map_phys_page, switch_pml4}, syscall::SyscallFrame}, errno::KernelErrors::{self, EAGAIN}, interrupts::PIT_HZ, kstrace, memory::{PAGE_SIZE, USER_HEAP_RANGE, mmap::{mmap_inner, munmap_inner}, pmm::PhysAllocator}, scheduler::{self, CURRENT_PID, PROCESS_TABLE, add_proc, alloc_fd, block_current, process::{self, MAX_FD_PER_PROCESS, find_zombie, fork_child_from, get_cwd, has_waitable_child, reap}, schedule, sleep_current, wake_by_blockedby, with_current_process}, syscalls::{
+		copy_user_args, copy_user_env, user_access::{copy_from_user_into, copy_to_user, copy_user_cstr},
+	}, time::{BOOT_EPOCH, EPOCH, SysTime, Timespec}, vfs::{self, SeekOrigin, file::{AT_FDCWD, VfsFileOpenflags}, get_root_dentry, inode::{Inode, VfsInodeType}, lookup, mkdir, path::{is_absolute, path_basename, path_parent, path_walk}},
 };
 
 pub const SYS_READ: usize = 0;
@@ -29,6 +29,8 @@ pub const SYS_GETPID: usize = 39;
 pub const SYS_FORK: usize = 57;
 pub const SYS_EXECVE: usize = 59;
 pub const SYS_EXIT: usize = 60;
+pub const SYS_TRUNCATE: usize = 76;
+pub const SYS_FTRUNCATE: usize = 77;
 pub const SYS_GETDENTS: usize = 78;
 pub const SYS_CHDIR: usize = 80;
 pub const SYS_MKDIR: usize = 83;
@@ -274,7 +276,9 @@ pub fn sys_fstat(fd: u64, stat_buf: u64) -> i64 {
 		kstrace!("fstat({fd}, {:#X}) = {}\n", stat_buf, neg(KernelErrors::EFAULT));
 		return neg(KernelErrors::EFAULT);
 	}
-
+	if fd > MAX_FD_PER_PROCESS as u64 {
+		return neg(KernelErrors::ENFILE);
+	}
 	let file = match with_current_process(|p| {
 			p.fd_table[fd as usize].clone()
 		}).unwrap_or_else(|| None) {
@@ -719,13 +723,25 @@ pub fn sys_nanosleep(ticks_ptr: u64) -> i64 {
 
 	let timespec = unsafe { (kbuf.as_ptr() as *const Timespec).read_unaligned() };
 
-	if timespec.nsec >= 1_000_000_000 {
+	if timespec.nsec >= 1_000_000_000 || timespec.sec < 0 || timespec.nsec < 0 {
 		return neg(KernelErrors::EINVAL);
 	}
-	let ms = timespec.sec * 1000 + timespec.nsec / 1000000;
-	let pit_tick = ((ms + 100 + 999) / 1000).min(1);
-
-	sleep_current(pit_tick as u32);
+	if timespec.sec == 0 && timespec.nsec == 0 {
+		return 0;
+	}
+	let mut ms = timespec.sec.saturating_mul(1000).saturating_add(timespec.nsec / 1_000_000);
+	if timespec.nsec % 1_000_000 != 0 {
+		ms = ms.saturating_add(1);
+	}
+	if ms == 0 {
+		return 0;
+	}
+	let ticks = ms.saturating_mul(PIT_HZ as i64).saturating_add(999) / 1000;
+	let ticks = u32::try_from(ticks).unwrap_or(u32::MAX);
+	if ticks == 0 {
+		return 0;
+	}
+	sleep_current(ticks);
 	0
 }
 
@@ -753,6 +769,47 @@ pub fn sys_chdir(path_ptr: u64) -> i64 {
 	} else {
 		return neg(KernelErrors::ENOTDIR);
 	}
+}
+
+fn set_file_len(inode: &alloc::sync::Arc<dyn Inode>, length: u64) -> Result<(), KernelErrors> {
+	let length = usize::try_from(length).map_err(|_| KernelErrors::EFBIG)?;
+	inode.set_len(length)
+}
+
+pub fn sys_truncate(path_ptr: u64, length: u64) -> i64 {
+	let path_bytes = match copy_user_cstr(path_ptr, MAX_PATH) {
+		Ok(b) => b,
+		Err(e) => return e,
+	};
+	let path = match str::from_utf8(&path_bytes) {
+		Ok(s) => s,
+		Err(_) => return neg(KernelErrors::EINVAL),
+	};
+	let cwd = process::get_cwd();
+	let file = match vfs::lookup(path, cwd) {
+		Ok(d) => d,
+		Err(e) => return neg(e),
+	};
+	match set_file_len(&file.inode, length) {
+		Ok(()) => 0,
+		Err(e) => neg(e),
+	}
+}
+
+pub fn sys_ftruncate(fd: u64, length: u64) -> i64 {
+	with_current_process(|proc| {
+		let idx = usize::try_from(fd).map_err(|_| KernelErrors::EBADF)?;
+		let file = proc.fd_table.get(idx).and_then(|slot| slot.as_ref()).ok_or(KernelErrors::EBADF)?;
+		let acc = file.flags & VfsFileOpenflags::O_ACCMODE;
+		if acc != VfsFileOpenflags::O_WRONLY && acc != VfsFileOpenflags::O_RDWR {
+			return Err(KernelErrors::EBADF);
+		}
+		let inode = file.inode.clone();
+		set_file_len(&inode, length)?;
+		Ok(0)
+	})
+	.unwrap_or(Err(KernelErrors::EBADF))
+	.unwrap_or_else(neg)
 }
 
 pub fn sys_getdents(fd: u64, dirp: u64, count: u64) -> i64 {

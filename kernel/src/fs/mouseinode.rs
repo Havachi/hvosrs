@@ -72,6 +72,10 @@ impl Inode for MouseInode {
 	fn getdents(&self, _: &mut u64, _: usize) -> Result<alloc::vec::Vec<u8>, KernelErrors> {
 		Err(KernelErrors::EINVAL)
 	}
+
+	fn set_len(&self, _: usize) -> Result<(), KernelErrors> {
+		return Err(KernelErrors::EINVAL);
+	}
 }
 
 pub fn mouse0() -> Arc<MouseInode> {

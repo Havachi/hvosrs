@@ -195,6 +195,9 @@ impl Inode for WmInode {
 			_ => Err(KernelErrors::ENOTTY),
 		}
 	}
+	fn set_len(&self, _: usize) -> Result<(), KernelErrors> {
+		return Err(KernelErrors::EINVAL);
+	}
 }
 
 

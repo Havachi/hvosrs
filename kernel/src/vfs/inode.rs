@@ -2,7 +2,7 @@ use core::{fmt::{Debug, Display}, sync::atomic::AtomicU64};
 
 use alloc::{sync::Arc, vec::Vec};
 use x86_64::PhysAddr;
-use crate::{errno::KernelErrors, kerror, vfs::{InodeId, Stat, dentry::{VfsDentry, VfsDirent}, superblock::Statfs}};
+use crate::{errno::KernelErrors, kerror, vfs::{InodeId, Stat, dentry::VfsDentry, superblock::Statfs}};
 
 //Start at one because 0 is root
 pub static NEXT_INO: AtomicU64 = AtomicU64::new(1);
@@ -51,6 +51,7 @@ pub trait Inode: Send + Sync + Debug {
 	fn id(&self) -> InodeId;
 	fn statfs(&self) -> Result<Statfs, KernelErrors>;
 	fn len(&self) -> usize;
+	fn set_len(&self, length: usize) -> Result<(), KernelErrors>;
 	fn itype(&self) -> VfsInodeType;
 	fn reset(&self) {}
 	fn getdents(&self, offset: &mut u64, max_bytes: usize) -> Result<Vec<u8>, KernelErrors>;

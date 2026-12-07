@@ -30,7 +30,13 @@ impl Canvas {
 	}
 
 	pub fn clear(&mut self, color: u32) {
-		for p in self.buf.iter_mut() { *p = color; }
+		if color == 0 {
+			unsafe {
+				core::ptr::write_bytes(self.buf.as_mut_ptr(), 0, self.buf.len());
+			}
+		} else {
+			self.buf.fill(color);
+		}
 	}
 
 	pub fn fill_rect(&mut self, x: i32, y: i32, w: i32, h: i32, color: u32) {
@@ -43,7 +49,7 @@ impl Canvas {
 		for row in y0..y1 {
 			let start = row * self.stride + x0;
 			let end = row * self.stride + x1;
-			for p in &mut self.buf[start..end] { *p = color; }
+			self.buf[start..end].fill(color);
 		}
 	}
 
@@ -68,26 +74,47 @@ impl Canvas {
     }
 
 	pub fn draw_text(&mut self, text: &uhv::graphics::Text) {
-        let scale = text.scale as i32;
-        if scale <= 0 { return; }
-        let lh = 8 * scale;
-        let color = text.color.as_u32();
+		self.draw_str(&text.content, text.x, text.y, text.color.as_u32(), text.scale);
+	}
 
-        let mut cx = text.x;
-        let mut cy = text.y;
+	pub fn draw_str(&mut self, text: &str, x: i32, y: i32, color: u32, scale: u32) {
+		let scale = scale as i32;
+		if scale <= 0 { return; }
+		let lh = 8 * scale;
+		let mut cx = x;
+		let mut cy = y;
 
-        for ch in text.content.chars() {
-            if ch == '\n' {
-                cx = text.x;
-                cy += lh;
-                continue;
-            }
-            if let Some(bits) = font_8x8_glyph(ch) {
-                self.draw_glyph(bits, cx, cy, color, scale);
-                cx += 8 * scale;
-            }
-        }
-    }
+		for ch in text.chars() {
+			if ch == '\n' {
+				cx = x;
+				cy += lh;
+				continue;
+			}
+			if let Some(bits) = font_8x8_glyph(ch) {
+				if scale == 1 {
+					self.draw_glyph_1x(bits, cx, cy, color);
+				} else {
+					self.draw_glyph(bits, cx, cy, color, scale);
+				}
+				cx += 8 * scale;
+			}
+		}
+	}
+
+	fn draw_glyph_1x(&mut self, bits: &[u8; 8], x: i32, y: i32, color: u32) {
+		for (row, byte) in bits.iter().enumerate() {
+			if *byte == 0 { continue; }
+			let py = y + row as i32;
+			if py < 0 || py as usize >= self.height { continue; }
+			let row_off = py as usize * self.stride;
+			for col in 0..8 {
+				if byte & (0x80 >> col) == 0 { continue; }
+				let px = x + col as i32;
+				if px < 0 || px as usize >= self.width { continue; }
+				self.buf[row_off + px as usize] = color;
+			}
+		}
+	}
 
 	pub fn draw_line(&mut self, line: &uhv::graphics::Line) {
 		

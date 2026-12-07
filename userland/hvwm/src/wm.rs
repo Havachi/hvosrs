@@ -37,6 +37,7 @@ pub struct WindowManager {
 	drag: Option<DragState>,
 	cursor_x: i32,
 	cursor_y: i32,
+	last_move: Option<(i32, i32)>,
 	prev_left: bool,
 	screen_w: i32,
 	screen_h: i32,
@@ -58,6 +59,7 @@ impl WindowManager {
 			drag:None,
 			cursor_x: screen_w / 2,
 			cursor_y: screen_h / 2,
+			last_move: None,
 			prev_left: false,
 			screen_w,
 			screen_h,
@@ -200,7 +202,10 @@ impl WindowManager {
 			if let Some(owner) = self.owner_of(id) {
 				let local_x = cx - self.window_ref(id).map(|w| w.x).unwrap_or(0);
 				let local_y = cy - self.window_ref(id).map(|w| w.y).unwrap_or(0);
-				reply(owner, WmEvent::MouseMove { x: local_x, y: local_y });
+				if self.last_move != Some((cx, cy)) {
+					reply(owner, WmEvent::MouseMove { x: local_x, y: local_y });
+					self.last_move = Some((cx, cy));
+				}
 				if left != self.prev_left {
 					reply(owner, WmEvent::MouseButton { button: 0, pressed: left, x: local_x, y: local_y });
 				}
@@ -210,22 +215,23 @@ impl WindowManager {
 		self.prev_left = left;
 	}
 
+	pub fn any_dirty(&self) -> bool {
+		self.windows.iter().any(|w| w.dirty)
+	}
+
 	pub fn compose(&mut self, canvas: &mut Canvas) {
 		canvas.clear(0x000000);
 		for win in &mut self.windows {
-			//if !win.dirty {continue;}
 			canvas.fill_rect(win.x, win.y, win.w, win.h, win.color);
 			let tb = lighten(win.color, 5);
-			//Draw the title bar
 			canvas.fill_rect(win.x, win.y, win.w, TITLE_BAR_H, tb);
-			let t = uhv::graphics::Text::new(
-				win.title.clone(), 
-				win.x + TITLE_PAD_X, 
-				win.y + (TITLE_BAR_H - 8) / 2, 
-				uhv::graphics::Color::black()
+			canvas.draw_str(
+				&win.title,
+				win.x + TITLE_PAD_X,
+				win.y + (TITLE_BAR_H - 8) / 2,
+				Color::black().as_u32(),
+				1,
 			);
-			//draw the title bar text
-			canvas.draw_text(&t);
 			//Draw the title bar buttons
 			//close btn
 			win.close_btn.set_pos((win.x + win.w) - 15, (win.y + TITLE_BAR_H) - 15);
@@ -350,13 +356,7 @@ fn decode_color(c: u32) -> uhv::graphics::Color {
 
 fn draw_text_op(canvas: &mut Canvas, ox: i32, oy: i32, op: &DrawOp) {
     if let DrawOp::DrawText { x, y, text, color, scale } = op {
-        let t = uhv::graphics::Text::new(
-            text.clone(),
-            ox + x,
-            oy + y,
-            uhv::graphics::Color::from_u32(*color),
-        ).with_scale(*scale);
-        canvas.draw_text(&t);
+        canvas.draw_str(text, ox + x, oy + y, *color, *scale);
     }
 }
 

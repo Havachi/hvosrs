@@ -71,6 +71,15 @@ pub fn exit(code:u32) -> ! {
 	loop {}
 }
 
+pub fn truncate(path: &str, length: u64) -> i64 {
+	let buf = path_cstr(path);
+	unsafe { syscall2(SYS_TRUNCATE, buf.as_ptr() as u64, length) }
+}
+
+pub fn ftruncate(fd: i64, length: u64) -> i64 {
+	unsafe { syscall2(SYS_FTRUNCATE, fd as u64, length) }
+}
+
 pub fn getdents(fd: i64, buf: &mut [u8]) -> i64 {
 	unsafe { syscall3(SYS_GETDENTS, fd as u64, buf.as_mut_ptr() as u64, buf.len() as u64)}
 }
@@ -99,8 +108,8 @@ pub fn stat(path: &str, statbuf: &mut [u8]) -> i64 {
 	unsafe { syscall2(SYS_STAT, buf.as_ptr() as u64, statbuf.as_mut_ptr() as u64) }
 }
 
-pub fn fstat(fd: u64, statbuf: &mut [u8]) -> i64 {
-	unsafe { syscall2(SYS_FSTAT, fd, statbuf.as_mut_ptr() as u64) }
+pub fn fstat(fd: i64, statbuf: &mut [u8]) -> i64 {
+	unsafe { syscall2(SYS_FSTAT, fd as u64, statbuf.as_mut_ptr() as u64) }
 }
 
 pub fn mount(device_path: &str, mount_path: &str) -> i64 {

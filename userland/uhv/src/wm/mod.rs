@@ -44,6 +44,17 @@ impl WmConnection {
 		self.send(&WmRequest::DrawText { id: win, x, y, text: t, color, scale })
 	}
 
+    pub fn draw_text_withbg(&mut self, win: WindowId, x: i32, y: i32, text: &[u8], fg: u32, bg: u32, scale: u32) -> Result<(), i64> {
+		let mut t = [0u8; WM_TEXT_LEN];
+		let n = text.len().min(WM_TEXT_LEN);
+		t[..n].copy_from_slice(&text[..n]);
+
+		let w = (n * 8) as i32;
+		self.fill_rect(win, x-4, y-4, w+8,8 + 8, bg)?;
+
+		self.send(&WmRequest::DrawText { id: win, x, y, text: t, color: fg, scale })
+	}
+
 	pub fn draw_line(&mut self, win: WindowId, x0:i32, y0:i32, x1:i32, y1:i32, color: u32, width:u32) -> Result<(), i64> {
 		self.send(&WmRequest::DrawLine { id: win, x0, y0, x1, y1, w:width, color })
 	}

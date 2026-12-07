@@ -60,7 +60,7 @@ impl VfsFile {
 	}
 	pub fn len(&self) -> usize {
 		self.inode.len()
-	} 
+	}
 }
 
 impl Debug for VfsFile {

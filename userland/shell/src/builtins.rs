@@ -142,7 +142,7 @@ pub fn mkfs(arg: &Vec<String>) -> Result<(), i64> {
 	}
 	println!("opened {}", path);
 	let mut statbuf = vec![0u8; size_of::<Stat>()];
-	let res = fstat(fd as u64, &mut statbuf);
+	let res = fstat(fd, &mut statbuf);
 	if res < 0 {
 		close(fd);
 		return Err(res);

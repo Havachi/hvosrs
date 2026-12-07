@@ -28,7 +28,6 @@ impl DevtmpfsSuperblock {
 		self.next_ino.fetch_add(1, core::sync::atomic::Ordering::Relaxed)
 	}
 
-
 }
 
 impl Superblock for DevtmpfsSuperblock {
@@ -266,6 +265,20 @@ impl Inode for DevInode {
 	fn len(&self) -> usize {
 		self.size.load(core::sync::atomic::Ordering::Relaxed)
 	}
+
+	fn set_len(&self, length: usize) -> Result<(), KernelErrors> {
+		if self.vtype == VfsInodeType::Directory {
+			return Err(KernelErrors::EISDIR);
+		}
+		if self.vtype != VfsInodeType::Regular {
+			return Err(EINVAL);
+		}
+		let mut data = self.file.as_ref().ok_or(EINVAL)?.lock();
+		data.resize(length, 0);
+		self.size.store(data.len(), core::sync::atomic::Ordering::Relaxed);
+		Ok(())
+	}
+
 	fn itype(&self) -> VfsInodeType {
 		self.vtype
 	}

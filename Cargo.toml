@@ -12,6 +12,7 @@ members = [
 	"userland/wmtest",
 	"userland/hvterm",
 	"userland/hvclock",
+	"userland/htext",
 ]
 
 default-run = "hvrunner"

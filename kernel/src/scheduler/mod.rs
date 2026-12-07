@@ -33,7 +33,7 @@ pub extern "C" fn hvos_syscall_kstack_top() -> u64 {
 }
 
 pub static GLOBAL_TICKS: AtomicU32 = AtomicU32::new(0);
-const QUEUE_REFRESH_TICK: u32 = 5000;
+const QUEUE_REFRESH_TICK: u32 = 50_000;
 pub static NEED_REFRESH: AtomicBool = AtomicBool::new(false);
 
 
@@ -72,11 +72,10 @@ pub enum Priority {
 impl Priority {
 	pub fn get_q(&self) -> u32 {
 		match self {
-			Self::Critial => 5,
-			Self::High => 10,
-			Self::Medium => 20,
-			//99 because he can't get lower priority that that
-			Self::Low => 99,
+			Self::Critial => 50,
+			Self::High => 100,
+			Self::Medium => 200,
+			Self::Low => 990,
 		}
 	}
 	pub fn demote(&self) -> Option<Self> {

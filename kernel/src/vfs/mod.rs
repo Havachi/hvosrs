@@ -1,7 +1,7 @@
 use alloc::{string::String, sync::Arc, vec::Vec};
 use spin::RwLock;
 
-use crate::{drivers::block::DEV_MGR, errno::KernelErrors, fs::{self, devtmpfs::{CHAR_DEVICES, DEVTMPFS_NAME, }, eventinode::event0, fbinode::fb0, mouseinode::mouse0, ramfs::RAMFS_NAME, wminode::{WM_DEVICE, wm_device, wm_device_id}}, klog, kpanic, ksprint, scheduler::process::get_cwd, tty::{master::PtyMasterInode, ptmx::{PTMX_INODE, PtmxInode, ptmx_id}, pts::pts_dir, pty::pty_registry}, vfs::{dentry::VfsDentry, file::{VfsFile, VfsFileOpenflags}, filesystem::{FST_REG, VFS_MOUNTS, VfsMount}, inode::{DeviceId, Inode, NEXT_INO, VfsInodeType}, path::{path_basename, path_parent, path_walk}}};
+use crate::{drivers::block::DEV_MGR, errno::KernelErrors, fs::{self, devtmpfs::{CHAR_DEVICES, DEVTMPFS_NAME, }, eventinode::event0, fbinode::fb0, mouseinode::mouse0, ramfs::RAMFS_NAME, wminode::{wm_device, wm_device_id}}, klog, kpanic, scheduler::process::get_cwd, tty::{master::PtyMasterInode, ptmx::{PTMX_INODE, PtmxInode, ptmx_id}, pts::pts_dir, pty::pty_registry}, vfs::{dentry::VfsDentry, file::{VfsFile, VfsFileOpenflags}, filesystem::{FST_REG, VFS_MOUNTS, VfsMount}, inode::{DeviceId, Inode, NEXT_INO, VfsInodeType}, path::{path_basename, path_parent, path_walk}}};
 
 static ROOT_DENTRY: RwLock<Option<Arc<VfsDentry>>> = RwLock::new(None);
 pub const MAX_EXEC_IMAGE: usize = 16 * 1024 * 1024;
@@ -73,14 +73,6 @@ pub fn init() {
 		.expect("failed to register /dev/pts");
 
 	klog!("VFS init done");
-}
-
-pub fn register_fb0() {
-	use crate::vfs::inode::DeviceId;
-	let dev = DeviceId {major:29, minor:0};
-	let inode = fb0();
-	CHAR_DEVICES.lock().register(dev, inode.clone());
-	let dev_root = lookup("/dev", None);
 }
 
 pub fn set_root_dentry(root: Arc<VfsDentry>) {

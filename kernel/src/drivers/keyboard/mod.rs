@@ -278,6 +278,7 @@ impl KeyboardState {
 			KeyCode::Return => '\n',
 			KeyCode::Tab => '\t',
 			KeyCode::Oem5 => '\0',
+			KeyCode::Escape => 0x1B as char,
 			_ => '\0',
 		}
 	}

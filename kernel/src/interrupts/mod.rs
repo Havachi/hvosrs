@@ -4,7 +4,7 @@ use x86_64::instructions::port::Port;
 
 use crate::{arch::x86_64::idt::{KEYBOARD_INT_VECTOR, MOUSE_INT_VECTOR, TIMER_INT_VECTOR}, drivers::{acpi::{INTERRUPT_OVERRIDE, IOAPIC, ISO_COUNT}, display::FBDEV, ps2::{MOUSE_BUFFER, handle_mouse_byte, pop_mouse, push_mouse}}, errno::KernelErrors, kerror, klog, scheduler::wake_by_blockedby};
 
-pub const PIT_HZ: u32 = 100;
+pub const PIT_HZ: u32 = 1000;
 
 pub fn init() {
 	init_pit(PIT_HZ);

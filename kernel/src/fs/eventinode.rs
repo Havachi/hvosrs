@@ -26,6 +26,9 @@ impl Inode for EventInode {
 	fn is_file(&self) -> bool { true }
 	fn itype(&self) -> VfsInodeType { VfsInodeType::CharDev }
 	fn len(&self) -> usize { 0 }
+	fn set_len(&self, _: usize) -> Result<(), KernelErrors> {
+		return Err(KernelErrors::EINVAL);
+	}
 	fn reset(&self) {}
 
 	fn read_at(self: Arc<Self>, _: u64, buf: &mut [u8]) -> Result<usize, KernelErrors> {

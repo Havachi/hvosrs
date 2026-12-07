@@ -369,7 +369,7 @@ impl Inode for Ext2Vnode {
 			current_offset += chunk_len as u64 
 		}
 
-		Ok(0)
+		Ok(bytes_read)
 	}
 
 	fn write_at(self: alloc::sync::Arc<Self>, offset: u64, buf: &[u8]) -> Result<usize, crate::errno::KernelErrors> {
@@ -442,6 +442,18 @@ impl Inode for Ext2Vnode {
 
 	fn len(&self) -> usize {
 		self.raw().i_size as usize
+	}
+
+	fn set_len(&self, length: usize) -> Result<(), KernelErrors> {
+		if self.is_dir() {
+			return Err(KernelErrors::EISDIR);
+		}
+		let length = u32::try_from(length).map_err(|_| KernelErrors::EFBIG)?;
+		let sb = self.sb.upgrade().ok_or(KernelErrors::EIO)?;
+		let mut data = self.data.lock();
+		data.i_size = length;
+		sb.write_inode(self.ino, &data)?;
+		Ok(())
 	}
 
 	fn itype(&self) -> crate::vfs::inode::VfsInodeType {

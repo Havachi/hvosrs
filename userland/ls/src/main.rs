@@ -21,7 +21,7 @@ extern "Rust" fn main(argc: isize, _argv: *const *const u8) -> i32 {
         );
         let mut raw = [0u8; 256];
 	    let mut statbuf = [0u8; size_of::<Stat>()];
-        fstat(f as u64, &mut statbuf);
+        fstat(f, &mut statbuf);
         let dirstat = unsafe { core::ptr::read_unaligned(statbuf.as_ptr() as *const Stat) };
         println!("total: {}", dirstat.st_blocks);
 

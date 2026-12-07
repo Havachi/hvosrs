@@ -75,6 +75,9 @@ impl Inode for PtmxInode {
 	fn ioctl(self: Arc<Self>, _request: u32, _arg: u32, _buf: &mut [u8]) -> Result<(), KernelErrors> {
 		Err(KernelErrors::ENOTTY)
 	}
+	fn set_len(&self, _: usize) -> Result<(), KernelErrors> {
+		Err(KernelErrors::EINVAL)
+	}
 }
 
 pub static PTMX_INODE: spin::Once<Arc<PtmxInode>> = spin::Once::new();
