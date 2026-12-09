@@ -1,7 +1,7 @@
 use alloc::{collections::{BTreeMap, VecDeque}, sync::Arc, vec::Vec};
 use spin::Mutex;
 
-use crate::{errno::KernelErrors, scheduler::process::ProcessId, vfs::InodeId};
+use crate::errno::KernelErrors;
 const MAX_PTYS: u32 = 4096;
 
 

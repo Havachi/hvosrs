@@ -2,7 +2,7 @@
 #![no_main]
 
 pub mod builtins;
-use core::{fmt::Alignment, ptr::null};
+use core::ptr::null;
 
 use builtins::*;
 
@@ -13,6 +13,7 @@ extern crate alloc;
 
 pub fn init(env: &mut Env) {
 	env.history = Vec::new();
+	env.history_cursor = 0;
 	env.prompt = String::from(format!("\x1b[92m-> \x1b[0m\x1b[94m{}\x1b[0m > ", String::from("/")));
 	env.vars = BTreeMap::new();
 	env.vars.insert(String::from("?"), ShellVar::Int(0));
@@ -35,12 +36,21 @@ extern "Rust" fn main(_: isize, _: *const *const u8) -> i32 {
 				let bracket = getchar();
 				let dir = getchar();
 				if bracket == b'[' {
+					//left arrow
 					if dir == b'D' && cursor > 0 {
 						cursor -= 1;
 						write(1, b"\x1b[D");
-					} else if dir == b'C' && cursor < line_buffer.len() {
+					}
+					//right arrow
+					else if dir == b'C' && cursor < line_buffer.len() {
 						cursor += 1;
 						write(1, b"\x1b[C");
+					}
+					//up arrow
+					else if dir == b'A' && env.history_cursor < env.history.len() {
+					}
+					//down arrow
+					else if dir == b'B' && env.history_cursor > 0 {
 					}
 				}
 			
@@ -342,6 +352,7 @@ fn mkdir_wrapper(arg: &Vec<String>) -> Result<(), i64> {
 #[derive(Debug, Default)]
 pub struct Env {
 	pub history: Vec<String>,
+	pub history_cursor: usize,
 	pub prompt: String,
 	pub vars: BTreeMap<String, ShellVar>,
 }

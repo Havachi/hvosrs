@@ -105,7 +105,6 @@ extern "Rust" fn main(_: isize, _: *const *const u8) -> i32 {
 			nanosleep(0, ((FRAME_MS - elapsed) as i64) * 1_000_000);
 		}
 	}
-	0  
 }
 
 fn mono_ms() -> u64 {

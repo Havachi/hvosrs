@@ -1,7 +1,7 @@
 use alloc::{collections::BTreeMap, sync::Arc, vec::Vec};
 use spin::Mutex;
 
-use crate::{errno::KernelErrors, fs::devtmpfs::makedev, ksprint, scheduler::wake_by_blockedby, tty::pty::Pty, vfs::{InodeId, Stat, dentry::VfsDentry, file::S_IFCHR, inode::{Inode, NEXT_INO, ReadWait, VfsInodeType}}};
+use crate::{errno::KernelErrors, fs::devtmpfs::makedev, scheduler::wake_by_blockedby, tty::pty::Pty, vfs::{InodeId, Stat, dentry::VfsDentry, file::S_IFCHR, inode::{Inode, NEXT_INO, ReadWait, VfsInodeType}}};
 
 #[derive(Debug)]
 pub struct PtsDirInode {

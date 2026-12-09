@@ -1,7 +1,7 @@
 use spin::Mutex;
 use x86_64::{PhysAddr, VirtAddr};
 
-use crate::{drivers::display::display::KernelDisplay, ksprint, memory::{PAGE_SIZE, pmm::PhysAllocator, vmm::{phys_to_virt, virt_to_phys}}};
+use crate::{drivers::display::display::KernelDisplay, memory::{PAGE_SIZE, pmm::PhysAllocator, vmm::{phys_to_virt, virt_to_phys}}};
 
 
 

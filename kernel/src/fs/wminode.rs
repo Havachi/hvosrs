@@ -1,8 +1,8 @@
-use core::{default, sync::atomic::AtomicU32};
+use core::sync::atomic::AtomicU32;
 
 use alloc::{collections::VecDeque, sync::Arc, vec::Vec};
 use spin::Mutex;
-use crate::{errno::KernelErrors, fs::devtmpfs::makedev, ksprint, kstrace, vfs::{InodeId, Stat, file::S_IFCHR, inode::{Inode, NEXT_INO, VfsInodeType}}};
+use crate::{errno::KernelErrors, fs::devtmpfs::makedev, vfs::{InodeId, Stat, file::S_IFCHR, inode::{Inode, NEXT_INO, VfsInodeType}}};
 
 pub type ClientId = u32;
 pub const WM_CLIENT_ID: ClientId = 0;
@@ -185,7 +185,6 @@ impl Inode for WmInode {
 				Ok(())
 			}
 			WM_IOCTL_PUSH_EVENT => {
-				let client_id = arg;
 				if buf.len() < core::mem::size_of::<WmEvent>() {
 					return Err(KernelErrors::EINVAL);
 				}

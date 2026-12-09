@@ -8,7 +8,7 @@ pub mod mmap;
 use core::{sync::atomic::{AtomicU64, Ordering}};
 
 use spin::Mutex;
-use x86_64::{PhysAddr, VirtAddr, instructions::{self, tables}, registers::control::Cr3, structures::paging::{Mapper, Page, PageTable, PageTableFlags, PhysFrame, Size4KiB, page::PageRange}};
+use x86_64::{PhysAddr, VirtAddr, instructions, registers::control::Cr3, structures::paging::{Mapper, Page, PageTable, PageTableFlags, PhysFrame, Size4KiB, page::PageRange}};
 
 use crate::{arch::x86_64::{paging::{self, KERNEL_MAPPER}}, klog, limine_requests::{HHDM, MEMMAP}, memory::pmm::{KERNEL_FRAME_ALLOCATOR, PhysAllocator}};
 

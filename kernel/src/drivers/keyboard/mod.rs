@@ -1,9 +1,8 @@
 pub mod key;
 
 use spin::Mutex;
-use x86_64::instructions::port::Port;
 
-use crate::{drivers::{io::STDIN_BUFFER, keyboard::key::{KeyCode, map_extended_scancode, map_scancode}, ps2::{self, Ps2Controller}}, errno::KernelErrors, klog, scheduler::{process::BlockedBy, wake_by_blockedby}};
+use crate::{drivers::{io::STDIN_BUFFER, keyboard::key::{KeyCode, map_extended_scancode, map_scancode}, ps2::Ps2Controller}, errno::KernelErrors, klog, scheduler::{process::BlockedBy, wake_by_blockedby}};
 
 pub static KEYBOARD: Mutex<KeyboardState> = Mutex::new(KeyboardState::new());
 

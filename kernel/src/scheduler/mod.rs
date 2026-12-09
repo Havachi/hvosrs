@@ -3,7 +3,7 @@ pub mod process;
 use core::{arch::naked_asm, sync::atomic::{AtomicBool, AtomicU8, AtomicU32, AtomicU64}};
 use spin::Mutex;
 use x86_64::{PhysAddr, VirtAddr, registers::control::{Cr3, Cr3Flags}, structures::paging::PhysFrame};
-use crate::{arch::x86_64::{asm::current_cr3, gdt::set_tss_rsp0, idt::NVME_INT_VECTOR}, drivers::display::FBDEV, klog, ksprint, scheduler::process::{BlockedBy, NEXT_PID, Process, ProcessId, ProcessState}};
+use crate::{arch::x86_64::{asm::current_cr3, gdt::set_tss_rsp0}, drivers::display::FBDEV, klog, scheduler::process::{BlockedBy, NEXT_PID, Process, ProcessId, ProcessState}};
 
 
 const MAX_PROCESS: usize = 1024;

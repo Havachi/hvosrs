@@ -1,4 +1,4 @@
-use crate::{close, open, println, wm::protocol::{WmEvent, WmRequest}};
+use crate::{close, open, wm::protocol::{WmEvent, WmRequest}};
 
 pub mod protocol;
 pub mod api;

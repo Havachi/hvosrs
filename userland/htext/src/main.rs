@@ -37,12 +37,10 @@ pub struct TextEditor {
 impl TextEditor {
 	pub fn new(path: &str) -> Result<Self, i64> {
 		let mut file_fd = open(path.as_bytes(), VfsFileOpenflags::O_RDWR.bits() as u64);
-		let mut new_file = false;
 		if file_fd < 0 {
 			if file_fd == -2 {
 				// retry and create the file
 				file_fd = open(path.as_bytes(), (VfsFileOpenflags::O_RDWR | VfsFileOpenflags::O_CREAT).bits() as u64);
-				new_file = true;
 				if file_fd < 0 {
 					eprint!("Failed to create file {}: {}\n", path, errno_to_str(file_fd));
 					return Err(file_fd);

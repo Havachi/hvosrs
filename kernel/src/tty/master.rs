@@ -1,6 +1,6 @@
 use alloc::{collections::VecDeque, sync::Arc, vec::Vec};
 
-use crate::{errno::KernelErrors, fs::devtmpfs::makedev, ksprint, kstrace, scheduler::wake_by_blockedby, tty::pty::{LineDiscipline, Pty}, vfs::{InodeId, Stat, dentry::VfsDentry, file::S_IFCHR, inode::{Inode, NEXT_INO, ReadWait, VfsInodeType}}};
+use crate::{errno::KernelErrors, fs::devtmpfs::makedev, scheduler::wake_by_blockedby, tty::pty::{LineDiscipline, Pty}, vfs::{InodeId, Stat, dentry::VfsDentry, file::S_IFCHR, inode::{Inode, NEXT_INO, ReadWait, VfsInodeType}}};
 pub const TIOCGPTN:   u32 = 0x80045430;
 pub const TIOCGWINSZ: u32 = 0x5413;
 pub const TIOCSWINSZ: u32 = 0x5414;

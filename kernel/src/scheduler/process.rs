@@ -2,7 +2,7 @@
 use core::sync::atomic::AtomicU32;
 
 use alloc::{sync::Arc, vec::Vec};
-use x86_64::{PhysAddr, VirtAddr, addr::VirtAddrNotValid, structures::paging::{Page, PageTableFlags, PhysFrame, Size4KiB}};
+use x86_64::{PhysAddr, VirtAddr, structures::paging::{Page, PageTableFlags, PhysFrame, Size4KiB}};
 
 use crate::{arch::x86_64::{
 	asm::current_cr3,
@@ -14,7 +14,7 @@ use crate::{arch::x86_64::{
 		new_page_table,
 		switch_pml4
 	},
-	syscall::{SyscallFrame, fork_child_return}}, elf::load_elf, errno::KernelErrors, fs::tty, klog, ksprint, memory::{PAGE_SIZE, USER_HEAP_START, USER_RANGE_END, allocate_n_pages, mmap::{VirtualMemoryArea, VmaMap}, pmm::{KERNEL_FRAME_ALLOCATOR, PhysAllocator, get_used_frames}, virt_to_phys_dyn, vmm::phys_to_virt}, scheduler::{CURRENT_KSTACK_TOP, CURRENT_PID, MAX_PROCESS, PROCESS_TABLE, Priority, exit_to_user, wake_by_blockedby}, syscalls::push_args_to_user_stack, vfs::{dentry::VfsDentry, file::{VfsFile, VfsFileOpenflags}, inode::VfsInodeType}
+	syscall::{SyscallFrame, fork_child_return}}, elf::load_elf, errno::KernelErrors, fs::tty, ksprint, memory::{PAGE_SIZE, USER_HEAP_START, USER_RANGE_END, allocate_n_pages, mmap::VmaMap, pmm::{KERNEL_FRAME_ALLOCATOR, PhysAllocator}, virt_to_phys_dyn, vmm::phys_to_virt}, scheduler::{CURRENT_KSTACK_TOP, CURRENT_PID, MAX_PROCESS, PROCESS_TABLE, Priority, exit_to_user, wake_by_blockedby}, syscalls::push_args_to_user_stack, vfs::{dentry::VfsDentry, file::{VfsFile, VfsFileOpenflags}, inode::VfsInodeType}
 };
 
 pub type ProcessId = u32;
@@ -436,7 +436,6 @@ pub fn has_waitable_child(parent_pid: ProcessId) -> bool {
 }
 
 pub fn reap(pid: ProcessId) {
-	let used_before = get_used_frames() as i64;
 	let mut pt = PROCESS_TABLE.lock();
 	let mut wakepipes= false;
 	if let Some(proc) = pt[pid as usize].take().as_mut() {
@@ -459,9 +458,6 @@ pub fn reap(pid: ProcessId) {
 		}
 
 	}
-	let used_after = get_used_frames() as i64;
-	let freed = used_before - used_after;
-	klog!("Reap freed {} frames", freed);
 	drop(pt);
 	if wakepipes {
 		wake_by_blockedby(BlockedBy::Pipe);

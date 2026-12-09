@@ -4,7 +4,7 @@ use lazyinit::LazyInit;
 use spin::Mutex;
 use x86_64::{PhysAddr, VirtAddr, registers::control::Cr3, structures::paging::{FrameAllocator, FrameDeallocator, Mapper, OffsetPageTable, Page, PageSize, PageTable, PageTableFlags, PhysFrame, Size4KiB, mapper::{MapToError, MappedFrame, TranslateResult, UnmapError}}};
 
-use crate::{errno::KernelErrors, memory::{HHDM_OFFSET, PAGE_SIZE, mmap::MmapProt, mmio::map_mmio_region, pmm::{self, PhysAllocator}, vmm::phys_to_virt}, vfs::file::VfsFile};
+use crate::{errno::KernelErrors, memory::{HHDM_OFFSET, PAGE_SIZE, mmap::MmapProt, mmio::map_mmio_region, pmm::{self, PhysAllocator}, vmm::phys_to_virt}};
 
 pub static KERNEL_MAPPER: Mutex<LazyInit<OffsetPageTable<'static>>> = Mutex::new(LazyInit::new());
 /// Physical address of the kernel's active PML4 (restore during syscalls from user CR3).

@@ -1,7 +1,7 @@
 use alloc::sync::Arc;
 
 use crate::{
-	drivers::{keyboard::pop_input_event, ps2::pop_mouse}, errno::KernelErrors, fs::devtmpfs::makedev, vfs::{self, InodeId, file::S_IFCHR, inode::{Inode, VfsInodeType}},
+	drivers::ps2::pop_mouse, errno::KernelErrors, fs::devtmpfs::makedev, vfs::{self, InodeId, file::S_IFCHR, inode::{Inode, VfsInodeType}},
 };
 
 #[derive(Debug)]

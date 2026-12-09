@@ -3,7 +3,7 @@ use core::{arch::asm, sync::atomic::Ordering};
 use lazy_static::lazy_static;
 use x86_64::{VirtAddr, registers::control::Cr3, structures::{idt::{InterruptDescriptorTable, InterruptStackFrame, PageFaultErrorCode}, paging::{FrameAllocator, Page, PhysFrame, Size4KiB, Translate, mapper::MappedFrame}}};
 
-use crate::{arch::x86_64::paging::{KERNEL_MAPPER, map_in_pml4, prot_to_page_flags, set_page_flags_in_pml4, translate_in_pml4, zero_phys_frame}, drivers::{acpi::LAPIC, display::FBDEV}, interrupts::PIT_HZ, klog, kpanic, ksprint, memory::{KERNEL_DYNAMIC_MEM_RANGE, MMAP_RANGE_END, MMAP_RANGE_START, mmap::{MmapProt, VirtualMemoryArea, allocate_and_fill_from_file}, pmm::PhysAllocator, tbl_flush_page, vmm::virt_to_phys}, scheduler::{process::{get_proc_pml4_addr, get_proc_vmas}, reschedule}, time::tick_from_pit_hz};
+use crate::{arch::x86_64::paging::{KERNEL_MAPPER, map_in_pml4, prot_to_page_flags, set_page_flags_in_pml4, translate_in_pml4, zero_phys_frame}, drivers::acpi::LAPIC, interrupts::PIT_HZ, klog, kpanic, ksprint, memory::{KERNEL_DYNAMIC_MEM_RANGE, MMAP_RANGE_END, MMAP_RANGE_START, mmap::{MmapProt, VirtualMemoryArea, allocate_and_fill_from_file}, pmm::PhysAllocator, tbl_flush_page, vmm::virt_to_phys}, scheduler::{process::{get_proc_pml4_addr, get_proc_vmas}, reschedule}, time::tick_from_pit_hz};
 
 pub const TIMER_INT_VECTOR: u8 = 0x32;
 pub const KEYBOARD_INT_VECTOR: u8 = 0x33;
@@ -214,8 +214,6 @@ extern "x86-interrupt" fn gpf_handler(
 	loop {
 		unsafe { core::arch::asm!("hlt") }
 	}
-
-	kpanic!("GENERAL PROTECTION FAULT ! {err}\n");
 }
 
 extern "x86-interrupt" fn debug_handler(sf: InterruptStackFrame) {

@@ -5,7 +5,7 @@ use lazyinit::LazyInit;
 use spin::Mutex;
 
 use super::display::KernelDisplay;
-use crate::{drivers::display::{FBDEV, fbdev::FbDevice}, klog};
+use crate::{drivers::display::fbdev::FbDevice, klog};
 
 pub static KONSOLE: Mutex<lazyinit::LazyInit<KernelConsole>> = Mutex::new(LazyInit::new()); 
 

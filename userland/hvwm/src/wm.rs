@@ -350,10 +350,6 @@ fn lighten(c: u32, amount: u32) -> u32 {
 	(f(r) << 16) | (f(g) << 8) | f(b)	
 }
 
-fn decode_color(c: u32) -> uhv::graphics::Color {
-    uhv::graphics::Color::new(((c >> 16) & 0xff) as u8, ((c >> 8) & 0xff) as u8, (c & 0xff) as u8)
-}
-
 fn draw_text_op(canvas: &mut Canvas, ox: i32, oy: i32, op: &DrawOp) {
     if let DrawOp::DrawText { x, y, text, color, scale } = op {
         canvas.draw_str(text, ox + x, oy + y, *color, *scale);

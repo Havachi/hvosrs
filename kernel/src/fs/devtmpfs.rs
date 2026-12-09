@@ -3,7 +3,7 @@ use core::sync::atomic::{AtomicU64, AtomicUsize};
 use alloc::{boxed::Box, collections::BTreeMap, string::String, sync::{Arc, Weak}, vec::Vec};
 use spin::Mutex;
 
-use crate::{drivers::block::DEV_MGR, errno::KernelErrors::{self, EEXIST, EINVAL, ENODEV, ENOTDIR}, fs::{dirent::DirentTypes, ext2::inode}, klog, memory::PAGE_SIZE, vfs::{InodeId, Stat, dentry::{VfsDentry, VfsDirent, try_push_dirent}, file::{S_IFBLK, S_IFCHR, S_IFDIR, S_IFREG}, filesystem::{FST_REG, VfsFilesystem, vfs_register_filesystem}, inode::{DeviceId, Inode, VfsInodeType}, mode_to_type, superblock::{Statfs, Superblock}}};
+use crate::{drivers::block::DEV_MGR, errno::KernelErrors::{self, EEXIST, EINVAL, ENODEV, ENOTDIR}, fs::dirent::DirentTypes, klog, memory::PAGE_SIZE, vfs::{InodeId, Stat, dentry::{VfsDentry, VfsDirent, try_push_dirent}, file::{S_IFBLK, S_IFCHR, S_IFDIR, S_IFREG}, filesystem::{FST_REG, VfsFilesystem, vfs_register_filesystem}, inode::{DeviceId, Inode, VfsInodeType}, mode_to_type, superblock::{Statfs, Superblock}}};
 
 pub const DEVTMPFS_NAME: [u8; 16] = *b"devtmpfs\0\0\0\0\0\0\0\0";
 pub static CHAR_DEVICES: Mutex<DeviceRegistry> = Mutex::new(DeviceRegistry::new());

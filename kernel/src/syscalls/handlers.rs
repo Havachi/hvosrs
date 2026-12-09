@@ -2,7 +2,7 @@ use core::str;
 use alloc::slice;
 use x86_64::{PhysAddr, VirtAddr, registers::control::Cr3, structures::paging::{Page, PageTableFlags, PhysFrame, Size4KiB}};
 use crate::{
-	arch::x86_64::{paging::{map_phys_page, switch_pml4}, syscall::SyscallFrame}, errno::KernelErrors::{self, EAGAIN}, interrupts::PIT_HZ, kstrace, memory::{PAGE_SIZE, USER_HEAP_RANGE, mmap::{mmap_inner, munmap_inner}, pmm::PhysAllocator}, scheduler::{self, CURRENT_PID, PROCESS_TABLE, add_proc, alloc_fd, block_current, process::{self, MAX_FD_PER_PROCESS, find_zombie, fork_child_from, get_cwd, has_waitable_child, reap}, schedule, sleep_current, wake_by_blockedby, with_current_process}, syscalls::{
+	arch::x86_64::{paging::{map_phys_page, switch_pml4}, syscall::SyscallFrame}, errno::KernelErrors::{self, EAGAIN}, interrupts::PIT_HZ, memory::{PAGE_SIZE, USER_HEAP_RANGE, mmap::{mmap_inner, munmap_inner}, pmm::PhysAllocator}, scheduler::{self, CURRENT_PID, PROCESS_TABLE, add_proc, alloc_fd, block_current, process::{self, MAX_FD_PER_PROCESS, find_zombie, fork_child_from, get_cwd, has_waitable_child, reap}, schedule, sleep_current, wake_by_blockedby, with_current_process}, syscalls::{
 		copy_user_args, copy_user_env, user_access::{copy_from_user_into, copy_to_user, copy_user_cstr},
 	}, time::{BOOT_EPOCH, EPOCH, SysTime, Timespec}, vfs::{self, SeekOrigin, file::{AT_FDCWD, VfsFileOpenflags}, get_root_dentry, inode::{Inode, VfsInodeType}, lookup, mkdir, path::{is_absolute, path_basename, path_parent, path_walk}},
 };
@@ -177,21 +177,18 @@ pub fn sys_open(path_ptr: u64, flags: u64, mode: u64) -> i64 {
 	let path_bytes = match copy_user_cstr(path_ptr, MAX_PATH) {
 		Ok(b) => b,
 		Err(e) => {
-			kstrace!("sys_open(<invalid>, {flags}, {mode}) = {}\n", e);
 			return e
 		},
 	};
 	let path = match str::from_utf8(&path_bytes) {
 		Ok(s) => s,
 		Err(_) => {
-			kstrace!("sys_open(<invalid>, {flags}, {mode}) = {}\n", neg(KernelErrors::EINVAL));
 			return neg(KernelErrors::EINVAL)
 		},
 	};
 	let file = match vfs::open(path, flags as u32, mode as u16) {
 		Ok(f) => f,
 		Err(e) => {
-			kstrace!("sys_open({path}, {flags}, {mode}) = {}\n", neg(e));
 			return neg(e)
 		},
 	};
@@ -205,9 +202,6 @@ pub fn sys_open(path_ptr: u64, flags: u64, mode: u64) -> i64 {
 		Some(Err(e)) => neg(e),
 		None => neg(KernelErrors::EBADF),
 	};
-
-	kstrace!("sys_open({path}, {flags}, {mode}) = {}\n", ret);
-
 	ret
 }
 
@@ -247,7 +241,6 @@ pub fn sys_stat(path_ptr: u64, stat_buf: u64) -> i64 {
 			return neg(KernelErrors::EINVAL)
 		},
 	};
-	//kstrace!("stat: {}\n", path);
 	let root = match get_root_dentry() {
 		Ok(d) => d,
 		Err(e) => return neg(e),
@@ -273,7 +266,6 @@ pub fn sys_stat(path_ptr: u64, stat_buf: u64) -> i64 {
 
 pub fn sys_fstat(fd: u64, stat_buf: u64) -> i64 {
 	if stat_buf == 0 {
-		kstrace!("fstat({fd}, {:#X}) = {}\n", stat_buf, neg(KernelErrors::EFAULT));
 		return neg(KernelErrors::EFAULT);
 	}
 	if fd > MAX_FD_PER_PROCESS as u64 {
@@ -284,7 +276,6 @@ pub fn sys_fstat(fd: u64, stat_buf: u64) -> i64 {
 		}).unwrap_or_else(|| None) {
 		Some(f) => f,
 		None => {
-			kstrace!("fstat({fd}, {:#X}) = {}\n", stat_buf, neg(KernelErrors::EBADF));
 			return neg(KernelErrors::EBADF)
 		},
 	};
@@ -292,18 +283,15 @@ pub fn sys_fstat(fd: u64, stat_buf: u64) -> i64 {
 	let st = match file.inode.stat() {
 		Ok(s) => s,
 		Err(e) => {
-			kstrace!("fstat({fd}, {:#X}) = {}\n", stat_buf, neg(e));
 			return neg(e)
 		},
 	};
 	match copy_to_user(stat_buf, st.as_bytes()).map_err(|_| KernelErrors::EFAULT) {
 		Ok(_) => {},
 		Err(e) => {
-			kstrace!("fstat({fd}, {:#X}) = {}\n", stat_buf, neg(e));
 			return neg(e)
 		},
 	};
-	kstrace!("fstat({fd}, {:#X}) = {}\n", stat_buf, 0);
 	0
 
 }
@@ -395,14 +383,12 @@ pub fn sys_mkdir(path_ptr: u64) -> i64 {
 	let path_bytes = match copy_user_cstr(path_ptr, MAX_PATH) {
 		Ok(b) => b,
 		Err(_) => {
-			kstrace!("mkdir(<invalid>) = {}\n",neg(KernelErrors::EINVAL));
 			return neg(KernelErrors::EINVAL)
 		},
 	};
 	let path = match str::from_utf8(&path_bytes) {
 		Ok(s) => s,
 		Err(_) => {
-			kstrace!("mkdir(<invalid>) = {}\n",neg(KernelErrors::EINVAL));
 			return neg(KernelErrors::EINVAL)
 		},
 	};
@@ -418,11 +404,9 @@ pub fn sys_mkdir(path_ptr: u64) -> i64 {
 
 	match result {
 		Ok(()) =>  {
-			kstrace!("mkdir({}) = 0\n", path);
 			return 0;
 		},
 		Err(err) => {
-			kstrace!("mkdir({}) = {}\n", path, neg(err));
 			return neg(err)
 		},
 	}
@@ -463,11 +447,9 @@ pub fn sys_execve(path_ptr: u64, argv_ptr: u64, envp_ptr: u64, frame: &mut Sysca
 		frame.rip_saved = entry;
 		frame.user_rsp = user_rsp;
 		frame.rax = 0;
-		kstrace!("execve({path}) = 0\n");
 		Ok(0)
 	}).unwrap_or_else(|e| {
 		let ret = neg(e);
-		kstrace!("execve -> {ret}\n");
 		ret
 	})
 }
@@ -476,7 +458,6 @@ pub fn sys_exit(code: u64) -> ! {
 	x86_64::instructions::interrupts::without_interrupts(|| {
 		let mut pt = PROCESS_TABLE.lock();
 		let current_pid = CURRENT_PID.load(core::sync::atomic::Ordering::Acquire);
-		kstrace!("[{}] exit {}\n",current_pid, code);
 		let proc = pt[current_pid as usize].as_mut().unwrap();
 		proc.state = process::ProcessState::Dead;
 		proc.exit_code = ((code & 0xFF) << 8) as u32;
@@ -493,8 +474,6 @@ pub fn sys_exit(code: u64) -> ! {
 pub fn sys_waitid(id_type: u64, id: u64, _infop: u64, _options: u64, _frame: &SyscallFrame) -> i64 {
 	
 	let parent_pid = CURRENT_PID.load(core::sync::atomic::Ordering::Acquire);
-	kstrace!("waitid({},{},{},{},{})\n",parent_pid, id_type, id, _infop, _options);
-
 	loop {
 		let cpid = if id_type == 0 { 0 } else if id_type == 1 { id } else { return neg(KernelErrors::EINVAL); };
 
@@ -522,7 +501,6 @@ pub fn sys_getpid() -> i64 {
 pub fn sys_brk(addr: u64) -> i64 {
 	if addr == 0 {
 		return with_current_process(|proc| {
-			kstrace!("brk({:#x}) = {:#x}\n", addr, proc.brk as i64);
 			proc.brk
 		}).unwrap() as i64;
 	} else if USER_HEAP_RANGE.contains(addr) {
@@ -584,7 +562,6 @@ pub fn sys_brk(addr: u64) -> i64 {
 			}
 
 			p.brk = new_brk;
-			kstrace!("brk({:#x}) = {:#x}\n", addr, p.brk as i64);
 			p.brk as i64
 		}).unwrap_or_else(|| neg(KernelErrors::ENOMEM))
 	} else {
@@ -755,8 +732,6 @@ pub fn sys_chdir(path_ptr: u64) -> i64 {
 		Ok(s) => s,
 		Err(_) => return neg(KernelErrors::EINVAL),
 	};
-	kstrace!("chdir({})\n", path);
-
 	let cwd = process::get_cwd();
 
 	let dir = match vfs::lookup(path, cwd) {
@@ -814,7 +789,6 @@ pub fn sys_ftruncate(fd: u64, length: u64) -> i64 {
 
 pub fn sys_getdents(fd: u64, dirp: u64, count: u64) -> i64 {
 	let res = sys_getdents_inner(fd, dirp, count).unwrap_or_else(neg);
-	kstrace!("getdents({}, {:#x}, {}) = {}\n", fd, dirp, count, res);
 	res
 }
 
@@ -907,11 +881,9 @@ pub fn sys_mount(dev_name_ptr: u64, dir_name_ptr: u64, fs_type_ptr: u64, _flags:
 	match vfs::mount(fs_name, &dirname, Some(devname)) {
 		Ok(_) => {},
 		Err(e) => {
-			kstrace!("mount({devname}, {dirname}) => {}\n", neg(e));
 			return neg(e)
 		},
 	}
-	kstrace!("mount({devname}, {dirname}) => 0\n");
 	0
 }
 

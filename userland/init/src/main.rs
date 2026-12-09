@@ -1,8 +1,6 @@
 #![no_std]
 #![no_main]
-use uhv::{ioctl::{WM_IOCTL_CLAIM_OWNER, WM_IOCTL_IS_READY}, *};
-
-static PATH: &[u8] = b"/tmp/hello\0";
+use uhv::{ioctl::WM_IOCTL_IS_READY, *};
 
 #[unsafe(no_mangle)]
 extern "Rust" fn main(_: isize, _: *const *const u8) -> i32 {

@@ -3,7 +3,7 @@ use spin::Mutex;
 use x86_64::{PhysAddr, VirtAddr, structures::paging::{FrameAllocator, Page, PageTableFlags, PhysFrame, Size4KiB}};
 use bitflags::bitflags;
 
-use crate::{arch::x86_64::paging::{map_in_pml4, unmap_phys_page_in_pml4}, errno::KernelErrors, kstrace, memory::{HHDM_OFFSET, MMAP_RANGE_END, MMAP_RANGE_START, PAGE_SIZE, align_up_u64, is_page_align, pmm::PhysAllocator, tbl_flush_page, vmm::phys_to_virt, }, scheduler::{CURRENT_PID, process::{ProcessId, current_pid, get_file, get_proc_pml4_addr, get_proc_vmas, set_proc_vmas}}, vfs::file::VfsFile};
+use crate::{arch::x86_64::paging::{map_in_pml4, unmap_phys_page_in_pml4}, errno::KernelErrors, memory::{HHDM_OFFSET, MMAP_RANGE_END, MMAP_RANGE_START, PAGE_SIZE, align_up_u64, is_page_align, pmm::PhysAllocator, tbl_flush_page, vmm::phys_to_virt, }, scheduler::process::{ProcessId, current_pid, get_file, get_proc_pml4_addr, get_proc_vmas, set_proc_vmas}, vfs::file::VfsFile};
 
 bitflags! {
 	#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]

@@ -1,4 +1,4 @@
-use crate::{drivers::display::fbdev::{self, FBDEV}, kwarn, limine_requests::{FRAMEBUFFER, RSDP}};
+use crate::{drivers::display::fbdev::FBDEV, kwarn, limine_requests::{FRAMEBUFFER, RSDP}};
 
 pub mod serial;
 pub mod display;
