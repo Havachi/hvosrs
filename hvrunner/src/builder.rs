@@ -155,36 +155,57 @@ impl Builder {
 	fn prepare_limine_files(&self) -> Result<(), BuildError> {
 		std::fs::create_dir_all("./target").unwrap();
 		
-		self.clone_limine_binary()?;
+		self.download_limine_binaries()?;
 		self.copy_limine_config()?;
 		self.copy_limine_binary()?;
 		Ok(())
 	}
 
-	fn clone_limine_binary(&self) -> Result<(), BuildError> {
+	fn download_limine_binaries(&self) -> Result<(), BuildError> {
+		const FILES: &[&str] = &[
+			"limine-bios.sys",
+			"limine-bios-cd.bin",
+			"limine-uefi-cd.bin",
+			"BOOTX64.EFI",
+			"BOOTIA32.EFI",
+		];
+		let dir = Path::new("target/limine");
+		std::fs::create_dir_all(dir).map_err(|_| BuildError::CreateDirectoryFailed)?;
 
-
-		if !std::path::Path::new("./target/limine").exists() 
-			|| !std::path::Path::new("./target/limine/limine-bios.sys").exists() 
-			|| !std::path::Path::new("./target/limine/limine-bios-cd.bin").exists() 
-			|| !std::path::Path::new("./target/limine/limine-uefi-cd.bin").exists() {
-			if !std::path::Path::new("./target/limine").exists() {
-				std::fs::create_dir_all("./target/limine").unwrap();
+		for name in FILES {
+			let dest = dir.join(name);
+			if dest.is_file() && dest.metadata().map(|meta| meta.len() > 0).unwrap_or(false) {
+				continue;
 			}
 
-			let branch = "v8.x-binary";
-			let url = "https://github.com/limine-bootloader/limine.git";
-			let path = Path::new("target/limine");
-			println!("Cloning Limine {} into {}", branch, path.to_str().unwrap());
-			let repo = match git2::build::RepoBuilder::new().branch(branch).clone(url, path) {
-				Ok(repo) => repo,
-				Err(e) => panic!("failed to clone: {}", e),
-			};
+			let url = format!(
+				"https://github.com/limine-bootloader/limine/raw/refs/heads/v8.x-binary/{name}"
+			);
+			println!("Downloading Limine {name}");
+			let mut response = reqwest::blocking::get(&url).map_err(|error| {
+				eprintln!("failed to download {name}: {error}");
+				BuildError::CloneLimineBinaryFailed
+			})?;
+			if !response.status().is_success() {
+				eprintln!("failed to download {name}: {}", response.status());
+				return Err(BuildError::CloneLimineBinaryFailed);
+			}
 
-			let head = repo.head().map_err(|_| BuildError::CloneLimineBinaryFailed)?;
-			let head_id = head.target().unwrap();
-			let head_commit = repo.find_commit(head_id).map_err(|_| BuildError::CloneLimineBinaryFailed)?;
-			println!("Clone limine repo with head_commit: {:?}", head_commit);
+			let partial = dir.join(format!(".{name}.partial"));
+			{
+				let mut file = File::create(&partial).map_err(|error| {
+					eprintln!("failed to create {partial:?}: {error}");
+					BuildError::CloneLimineBinaryFailed
+				})?;
+				std::io::copy(&mut response, &mut file).map_err(|error| {
+					eprintln!("failed to write {name}: {error}");
+					BuildError::CloneLimineBinaryFailed
+				})?;
+			}
+			std::fs::rename(&partial, &dest).map_err(|error| {
+				eprintln!("failed to save {name}: {error}");
+				BuildError::CloneLimineBinaryFailed
+			})?;
 		}
 
 		Ok(())

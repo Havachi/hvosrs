@@ -6,7 +6,6 @@ edition = "2024"
 [dependencies]
 anyhow = "1.0.104"
 cargo_metadata = "0.23.1"
-git2 = {version = "0.21.0", features = ["https", "vendored-openssl"] }
 json = "0.12.4"
 ovmf-prebuilt = "0.2.9"
 reqwest = { version = "0.13.5", features = ["blocking"] } 
