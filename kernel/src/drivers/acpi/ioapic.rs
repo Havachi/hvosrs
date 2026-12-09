@@ -1,20 +1,24 @@
-use core::ptr::{self, Unique};
+use core::ptr::{self, NonNull};
 use bitflags::bitflags;
 
 
 #[derive(Debug)]
 pub struct IoApicRegisters {
-	ioregsel: Unique<u32>,
-	ioregwin: Unique<u32>,
+	ioregsel: NonNull<u32>,
+	ioregwin: NonNull<u32>,
 }
 
+unsafe impl Send for IoApicRegisters {}
+unsafe impl Sync for IoApicRegisters {}
 
 impl IoApicRegisters {
 	pub unsafe fn new(base_addr: u64) -> Self {
-		let base = base_addr as *mut u32;
+		let base = NonNull::new(base_addr as *mut u32)
+			.expect("IOAPIC base address must be non-null");
+		let ioregwin = unsafe { NonNull::new_unchecked(base.as_ptr()).byte_add(0x10) };
 		IoApicRegisters {
-			ioregsel: unsafe { Unique::new_unchecked(base.offset(0)) },
-			ioregwin: unsafe { Unique::new_unchecked(base.offset(4)) },
+			ioregsel: base,
+			ioregwin,
 		}
 	}
 
