@@ -1,4 +1,4 @@
-use std::{fs::{self, File}, io::Write, path::{Path, PathBuf}, process::Stdio};
+use std::{fs::File, io::Write, path::{Path, PathBuf}, process::Stdio};
 
 use cargo_metadata::Metadata;
 use thiserror::Error;
@@ -63,10 +63,39 @@ impl Builder {
 		Ok(0)	
 	}
 
+	fn workspace_root(&mut self) -> Result<PathBuf, BuildError> {
+		let metadata = self.project_metadata()?;
+		Ok(metadata.workspace_root.clone().into())
+	}
+
+	/// Userland binaries as `(package name, binary name)`.
+	fn userland_bins(&mut self) -> Result<Vec<(String, String)>, BuildError> {
+		let metadata = self.project_metadata()?;
+		let userland = metadata.workspace_root.join("userland");
+		let members = metadata.workspace_members.clone();
+		let mut bins = Vec::new();
+		for pkg in &metadata.packages {
+			if !members.iter().any(|id| id == &pkg.id) {
+				continue;
+			}
+			if !pkg.manifest_path.starts_with(&userland) {
+				continue;
+			}
+			for target in &pkg.targets {
+				if target.is_bin() {
+					bins.push((pkg.name.to_string(), target.name.clone()));
+				}
+			}
+		}
+		bins.sort_by(|a, b| a.1.cmp(&b.1));
+		Ok(bins)
+	}
+
 	fn build_kernel(&mut self) -> Result<(), BuildError> {
 		println!("Building kernel binary");
+		let kernel_dir = self.workspace_root()?.join("kernel");
 		let output = std::process::Command::new("cargo")
-			.current_dir("kernel")
+			.current_dir(kernel_dir)
 			.arg("build")
 			.arg("--manifest-path")
 			.arg("Cargo.toml")
@@ -87,9 +116,12 @@ impl Builder {
 	}
 
 	fn execute_prebuilder(&self, config: &Config) -> Result<(), BuildError> {
+		let Some(prebuilder) = config.prebuilder.as_ref() else {
+			return Ok(());
+		};
 		std::process::Command::new("sh")
 			.arg("-c")
-			.arg(config.prebuilder.as_ref().unwrap_or(&"None".to_string()))
+			.arg(prebuilder)
 			.stdout(Stdio::piped())
 			.output()
 			.map_err(|_| BuildError::CargoBuildFailed)?;
@@ -192,18 +224,23 @@ impl Builder {
 	}
 	
 	fn copy_kernel(&mut self, bin_path: &Option<PathBuf>) -> Result<(), BuildError> {
-		std::fs::create_dir_all("target/iso_root/boot/kernel")
+		let root = self.workspace_root()?;
+		let iso_kernel = root.join("target/iso_root/boot/kernel");
+		std::fs::create_dir_all(&iso_kernel)
 			.map_err(|_| BuildError::CreateDirectoryFailed)?;
 
 		let kernel_binary = if let Some(path) = bin_path {
-			path.clone()
+			path.canonicalize().map_err(|e| {
+				eprintln!("failed to canonicalize kernel `{}`: {e}", path.display());
+				BuildError::CopyKernelBinaryFailed
+			})?
 		} else {
-			PathBuf::from("target/x86_64-hvos/debug/kernel.elf")
+			root.join("target/x86_64-hvos/debug/kernel.elf")
 		};
-		
+
 		std::fs::copy(
 			&kernel_binary,
-			"target/iso_root/boot/kernel/kernel"
+			iso_kernel.join("kernel")
 		).map_err(|e| {
 			eprintln!("{}: {:#?}", e.to_string(), kernel_binary);
 			BuildError::CopyKernelBinaryFailed
@@ -213,92 +250,61 @@ impl Builder {
 	}
 
 	fn build_userland_programs(&mut self) -> Result<(), BuildError> {
+		let bins = self.userland_bins()?;
+		if bins.is_empty() {
+			eprintln!("no userland binaries found");
+			return Err(BuildError::CargoBuildFailed);
+		}
+		let root = self.workspace_root()?;
 
-		let userland_dirs = fs::read_dir("userland").unwrap();
+		let mut packages: Vec<&str> = bins.iter().map(|(package, _)| package.as_str()).collect();
+		packages.sort_unstable();
+		packages.dedup();
 
-		for d in userland_dirs {
-			if let Ok(entry) = d {
-				if entry.file_type().unwrap().is_dir() {
-					let crate_name = entry.file_name().to_ascii_lowercase();
-					let target_path = PathBuf::from("../../target/userland").join(crate_name);
-					std::fs::create_dir_all("target/userland")
-						.map_err(|_| BuildError::CreateDirectoryFailed)?;
-					println!("Building userland program: {}", entry.file_name().display());
-					let o = std::process::Command::new("cargo")
-						.current_dir(entry.path())
-						.arg("build")
-						.arg("--release")
-						.arg("--manifest-path")
-						.arg("Cargo.toml")
-						.arg("--target-dir")
-						.arg(target_path)
-						.arg("--target")
-						.arg("x86_64-unknown-none")
-						.stdout(Stdio::piped())
-						.output()
-						.map_err(|e| {
-								eprintln!("Failed to execute command: {}",e);
-								BuildError::CargoBuildFailed
-							}
-						)?;
-					if !o.status.success() {
-						eprintln!("{}", String::from_utf8_lossy(&o.stderr));
-						return Err(BuildError::CargoBuildFailed);
-					}
-				}
-			}
+		println!("Building userland programs: {}", packages.join(", "));
+		let mut cmd = std::process::Command::new("cargo");
+		cmd.current_dir(&root)
+			.arg("build")
+			.arg("--release")
+			.arg("--target")
+			.arg("x86_64-unknown-none")
+			.arg("--target-dir")
+			.arg(root.join("target/userland"));
+		for package in packages {
+			cmd.arg("-p").arg(package);
+		}
+		let status = cmd.status().map_err(|e| {
+			eprintln!("Failed to execute command: {}", e);
+			BuildError::CargoBuildFailed
+		})?;
+		if !status.success() {
+			return Err(BuildError::CargoBuildFailed);
 		}
 		Ok(())
 	}
 
 	fn copy_userland_programs(&mut self) -> Result<(), BuildError> {
-		std::fs::create_dir_all("./target/initrd/bin").unwrap();
-		std::fs::create_dir_all("./target/initrd/lib").unwrap();
-		
-		let userland_dirs = fs::read_dir("userland").unwrap();
-		let mut paths = Vec::new();
+		let bins = self.userland_bins()?;
+		let root = self.workspace_root()?;
+		let initrd = root.join("target/initrd");
+		let bin_dir = initrd.join("bin");
+		std::fs::create_dir_all(&bin_dir).map_err(|_| BuildError::CreateDirectoryFailed)?;
 
-		for d in userland_dirs {
-			if let Ok(entry) = d {
-				if entry.file_type().unwrap().is_dir() {
-					let crate_name = entry.file_name().to_ascii_lowercase();
-					let src_path = if crate_name == "uhv" {
-						PathBuf::from("./target/userland")
-							.join(&crate_name)
-							.join("x86_64-unknown-none/release/").join("libuhv.rlib")
-					} else {
-						PathBuf::from("./target/userland")
-							.join(&crate_name)
-							.join("x86_64-unknown-none/release/")
-							.join(&crate_name)
-					};
-					
-					
-					let target = if crate_name == "uhv"{
-						PathBuf::from("./target/initrd/lib").join(&crate_name)
-					} else {
-						PathBuf::from("./target/initrd/bin").join(&crate_name)
-					};
-					let relp = target.strip_prefix("./target/initrd").or_else(|_| target.strip_prefix("target/initrd")).unwrap();
-					let relpath = Path::new("./").join(relp);
-					paths.push(relpath.clone());
-					
-					std::fs::copy(
-						&src_path,
-						&target
-					).map_err(|e| {
-						eprintln!("{}: {:#?}", e.to_string(), src_path);
-						BuildError::CopyKernelBinaryFailed
-					})?;
-				}
-			}
+		let release_dir = root.join("target/userland/x86_64-unknown-none/release");
+		let mut archive_paths = Vec::new();
+		for (_, binary) in &bins {
+			let src_path = release_dir.join(binary);
+			let dest_path = bin_dir.join(binary);
+			std::fs::copy(&src_path, &dest_path).map_err(|e| {
+				eprintln!("{}: {:#?}", e, src_path);
+				BuildError::CopyKernelBinaryFailed
+			})?;
+			archive_paths.push(format!("bin/{binary}"));
 		}
 
-		//somehow make a cpio archive
-		
-		let target_cpio = File::create("./target/iso_root/initrd")?;
+		let target_cpio = File::create(root.join("target/iso_root/initrd"))?;
 		let mut o = std::process::Command::new("cpio")
-			.current_dir("./target/initrd")
+			.current_dir(&initrd)
 			.args([
 				"-o",
 				"-0",
@@ -306,17 +312,16 @@ impl Builder {
 			])
 			.stdin(Stdio::piped())
 			.stdout(Stdio::from(target_cpio))
-			.spawn()?
-			;
+			.spawn()?;
 		if let Some(mut stdin) = o.stdin.take() {
-			for path in paths {
-				stdin.write_all(path.to_string_lossy().as_bytes())?;
+			for path in &archive_paths {
+				stdin.write_all(path.as_bytes())?;
 				stdin.write_all(b"\0")?;
 			}
 		}
 
 		let _ = o.wait()?;
-		
+
 		Ok(())
 	}
 	fn create_limine_iso(&self, config: &Config) -> Result<(), BuildError> {

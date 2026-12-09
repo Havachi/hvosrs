@@ -1,6 +1,6 @@
 use std::{env, path::Path, process};
 
-use anyhow::{Context, Result, anyhow};
+use anyhow::{Result, anyhow};
 use hvrunner::{args::{HvrunnerArgs, HvrunnerCommand}, builder::{self, Builder}, config::{self, Config}, runner};
 
 pub fn main() -> Result<()> {
@@ -74,29 +74,22 @@ pub(crate) fn runner(args: HvrunnerArgs) -> Result<i32> {
 
 	let mut builder = Builder::new(None)?;
 	let config = config::read_config(builder.manifest_path())?;
-	let exe_parent = args
-		.executable
-		.parent()
-		.ok_or_else(|| anyhow!("kernel executable has no parent"))?;
-	let is_doctest = exe_parent
-		.file_name()
-		.ok_or_else(|| anyhow!("kernel executable's parent has no file name"))?
-		.to_str()
-		.ok_or_else(|| anyhow!("kernel executable's parent file name is not valid UTF-8"))?
-		.starts_with("rustdoctest");
-	let is_test = is_doctest || exe_parent.ends_with("deps");
+	let is_test = args.executable.as_deref().is_some_and(kernel_path_is_test);
 
-	let executable_canon = args.executable.canonicalize().with_context(|| {
-		format!(
-			"failed to canonicalize executable path `{}`",
-			args.executable.display(),
-		)
-	})?;
-
-	builder.build(&config, &Some(executable_canon))?;
+	builder.build(&config, &args.executable)?;
 
 	let exit_code = runner::run(config, is_test)?;
 	process::exit(exit_code);
+}
+
+fn kernel_path_is_test(executable: &Path) -> bool {
+	let Some(exe_parent) = executable.parent() else {
+		return false;
+	};
+	let Some(name) = exe_parent.file_name().and_then(|name| name.to_str()) else {
+		return false;
+	};
+	name.starts_with("rustdoctest") || exe_parent.ends_with("deps")
 }
 
 
@@ -112,7 +105,7 @@ fn print_help() {
 	println!("		-v,	--version	Prints version informations");
 	println!();
 	println!("COMMANDS:");
-	println!("		build			Builds the kernel");
-	println!("		run				Runs the kernel");
+	println!("		build			Builds the kernel, userland, initrd, and ISO");
+	println!("		run				Builds that image and boots it in QEMU");
 	println!("		clean			Deletes all build artefacts");
 }

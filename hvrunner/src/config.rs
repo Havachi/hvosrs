@@ -33,7 +33,6 @@ fn read_config_inner(manifest_path: &Path) -> Result<Config> {
             .parse::<Value>()
             .context("Failed to parse Cargo.toml")?
     };
-	println!("cargotoml: {:?}", cargo_toml);
 	let metadata = cargo_toml
 		.get("package")
 		.and_then(|table| table.get("metadata"))

@@ -1,7 +1,6 @@
 #![no_std]
 #![no_main]
 #![feature(abi_x86_interrupt)]
-#![allow(internal_features)]
 extern crate alloc;
 
 pub mod arch;

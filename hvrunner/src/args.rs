@@ -8,55 +8,29 @@ pub enum HvrunnerCommand {
 }
 
 impl HvrunnerCommand {
-pub fn parse_args<A>(args: A) -> Result<Self>
-    where
-        A: Iterator<Item = String>,
-    {
-        let mut executable = None;
-        let mut build_only = false;
-        let mut arg_iter = args.fuse();
-        let mut args_count = -1;
-        loop {
-            args_count += 1;
-
-            let next = match arg_iter.next() {
-                Some(next) => next,
-                None => break,
-            };
-
-
-            match next.as_str() {
-                "--help" | "-h" => {
-                    return Ok(HvrunnerCommand::Help);
-                },
-                "--version" | "-v" => {
-                    return Ok(HvrunnerCommand::Version);
-                },
-                "build" => {
-                    build_only = true;
-                },
-                exe => {
-                    executable = Some(PathBuf::from(exe));
-                }
-            }
-        }
-
-        
-
-        if args_count < 2 {
-            build_only = true;
-        }
-
-        let executable_or_error = executable.ok_or_else(|| anyhow!("expected path to kernel executable as first argument"))?;
-        if build_only {
-            Ok(Self::Build)
-        } else {
-            Ok(Self::Run(HvrunnerArgs {executable: executable_or_error}))
-        }
-    }
+	pub fn parse_args<A>(args: A) -> Result<Self>
+	where
+		A: Iterator<Item = String>,
+	{
+		let mut args = args.fuse();
+		let _argv0 = args.next();
+		match args.next().as_deref() {
+			None | Some("build") => Ok(Self::Build),
+			Some("run") => {
+				let executable = args.next().map(PathBuf::from);
+				Ok(Self::Run(HvrunnerArgs { executable }))
+			}
+			Some("--help") | Some("-h") => Ok(Self::Help),
+			Some("--version") | Some("-v") => Ok(Self::Version),
+			Some(arg) => Err(anyhow!(
+				"invalid command: `{}`.\nTry 'hvrunner --help' for more information.",
+				arg
+			)),
+		}
+	}
 }
 
 #[derive(Debug, Clone)]
 pub struct HvrunnerArgs {
-	pub executable: PathBuf,
+	pub executable: Option<PathBuf>,
 }

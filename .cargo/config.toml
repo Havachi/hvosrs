@@ -1,11 +1,10 @@
-[target .'cfg(target_os = "none")']
+[target.'cfg(target_os = "none")']
 runner = "hvrunner run"
+
+[target.x86_64-unknown-none]
 rustflags = [
 	"-C", "relocation-model=static",
-	"-C", "code-model=kernel",
-	"-C", "link-arg=-zmax-page-size=0x1000",
-	"-C", "link-arg=-znorelro",
 ]
 
 [alias]
-boot = "run -p hvrunner run target/x86_64-hvos/debug/kernel.elf"
+boot = "run -p hvrunner -- run"
