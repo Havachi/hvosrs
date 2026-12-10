@@ -40,7 +40,7 @@ pub fn init_framebuffer() -> Result<Framebuffer, i64>{
 		return Err(-1);
 	}
 	let stride = fix.line_length as usize / 4;
-	Ok(Framebuffer::new(var.xres as usize, var.yres as usize, stride, mapped as *mut u32))
+	Ok(Framebuffer::new(var.xres as usize, var.yres as usize, stride, mapped as *mut u32, fb_fd))
 }
 
 #[unsafe(no_mangle)]
@@ -70,6 +70,10 @@ extern "Rust" fn main(_: isize, _: *const *const u8) -> i32 {
 	let mut left = false;
 	const FRAME_MS: u64 = 16;
 	wm.compose(&mut canvas);
+	canvas.read_rect(wm.cursor_x(), wm.cursor_y(), &mut wm.under_cursor);
+	wm.under_x = wm.cursor_x();
+	wm.under_y = wm.cursor_y();
+	wm.draw_cursor(&mut canvas);
 	fb.present(canvas.as_slice());
 
 	loop {
@@ -96,9 +100,12 @@ extern "Rust" fn main(_: isize, _: *const *const u8) -> i32 {
 		});
 
 		wm.route_input(cx, cy, left, |cid, evt| push_event(wm_fd, cid, &evt));
-		if wm.any_dirty() || cx != prev_cx || cy != prev_cy {
-			wm.compose(&mut canvas);
-			fb.present(canvas.as_slice());
+		if wm.any_dirty() {
+			let (x,y,w,h) = wm.repair(&mut canvas);
+			fb.present_rect(canvas.as_slice(), x,y,w,h);
+		} else if cx != prev_cx || cy != prev_cy {
+			let (union_x, union_y, union_w, union_h) = wm.move_cursor(&mut canvas);
+			fb.present_rect(canvas.as_slice(), union_x, union_y, union_w, union_h);
 		}
 		let elapsed = mono_ms().saturating_sub(frame_start);
 		if elapsed < FRAME_MS {

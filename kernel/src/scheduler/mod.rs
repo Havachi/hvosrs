@@ -33,7 +33,7 @@ pub extern "C" fn hvos_syscall_kstack_top() -> u64 {
 }
 
 pub static GLOBAL_TICKS: AtomicU32 = AtomicU32::new(0);
-const QUEUE_REFRESH_TICK: u32 = 50_000;
+const QUEUE_REFRESH_TICK: u32 = 5000;
 pub static NEED_REFRESH: AtomicBool = AtomicBool::new(false);
 
 
@@ -72,8 +72,8 @@ pub enum Priority {
 impl Priority {
 	pub fn get_q(&self) -> u32 {
 		match self {
-			Self::Critial => 50,
-			Self::High => 100,
+			Self::Critial => 10,
+			Self::High => 20,
 			Self::Medium => 200,
 			Self::Low => 990,
 		}
@@ -635,12 +635,11 @@ extern "C" fn _worker_task_b() -> ! {
 extern "C" fn fbdev_flush() -> ! {
 	x86_64::instructions::interrupts::enable();
 	loop {
-		FBDEV.lock().flush();
-		sleep_current(3);
-		FBDEV.lock().flush();
-		sleep_current(3);
-		FBDEV.lock().flush();
-		sleep_current(4);
+		sleep_current(16);
+		let mut fb = FBDEV.lock();
+		if let Some((x,y,w,h)) = fb.take_dirty() {
+			fb.flush_rect(x, y, w, h);
+		}
 	}
 }
 

@@ -1,6 +1,8 @@
 use alloc::vec;
 use alloc::vec::Vec;
-use uhv::graphics::{Color, font_8x8_glyph};
+use uhv::{WM_TITLE_LEN, graphics::{Color, font_8x8_glyph}};
+
+use crate::wm::{CURSOR_H, CURSOR_W, ManagedWindow};
 pub struct Canvas {
 	pub width: usize,
 	pub height: usize,
@@ -17,6 +19,39 @@ impl Canvas {
 			buf: vec![0u32; width * height],
 		}
 	}
+
+	pub fn from_buf(width: usize, height: usize, buf: Vec<u32>) -> Self {
+		Self { width, height, stride: width, buf }
+	}
+
+	pub fn into_buf (self) -> Vec<u32> {
+		self.buf
+	}
+
+	pub fn blit(&mut self, dx: i32, dy: i32, src: &[u32], sw: usize, sh: usize) {
+		if sw == 0 || sh == 0 { return; }
+		for row in 0..sh {
+			let sy = dy + row as i32;
+			if sy < 0 || sy as usize >= self.height { continue; }
+			let mut sx0 = 0i32;
+			let mut dx0 = dx;
+			if dx0 < 0 {
+				sx0 = -dx0;
+				dx0 = 0;
+			}
+			if (sx0 as usize) >= sw || (dx0 as usize) >= self.width { continue; }
+			let mut len = sw -sx0 as usize;
+			if dx0 as usize + len > self.width {
+				len = self.width - dx0 as usize;
+			}
+			let src_off = row * sw + sx0 as usize;
+			let dst_off = sy as usize * self.stride + dx0 as usize;
+			self.buf[dst_off..dst_off + len]
+				.copy_from_slice(&src[src_off..src_off+len]);
+		}
+	}
+
+
 	#[inline]
 	pub fn as_slice(&self) -> &[u32] {&self.buf}
 	#[inline]
@@ -176,4 +211,35 @@ impl Canvas {
 			}
 		}
 	}
+
+	pub fn read_rect(&self, x: i32, y: i32, dest: &mut [u32; CURSOR_W * CURSOR_H]) {
+		for row in 0..CURSOR_H{
+			for col in 0..CURSOR_W {
+				let sx = x + col as i32;
+				let sy = y + row as i32;
+				if sx < 0 || sy < 0 || sx >= self.width as i32 || sy >= self.height as i32 {
+					continue;
+				}
+				let screen_i = sy as usize * self.stride + sx as usize;
+				let saved_i = row * CURSOR_W + col;
+				dest[saved_i] = self.buf[screen_i];
+			}
+		}
+	}
+
+	pub fn write_rect(&mut self, x: i32, y: i32, src: &[u32; CURSOR_W * CURSOR_H]) {
+		for row in 0..CURSOR_H{
+			for col in 0..CURSOR_W {
+				let sx = x + col as i32;
+				let sy = y + row as i32;
+				if sx < 0 || sy < 0 || sx >= self.width as i32 || sy >= self.height as i32 {
+					continue;
+				}
+				let screen_i = sy as usize * self.stride + sx as usize;
+				let saved_i = row * CURSOR_W + col;
+				self.buf[screen_i] = src[saved_i];
+			}
+		}
+	}
 }
+

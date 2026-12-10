@@ -10,6 +10,8 @@ const PADX: i32 = 8;
 const PADY: i32 = 9;
 const FONTX: i32 = 8;
 const FONTY: i32 = 9;
+const WIN_W: i32 = FONTX*COLS + PADX*2;
+const WIN_H: i32 = FONTY * (ROWS + 2) + PADY * 2;
 
 #[derive(Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub enum EditorMode {
@@ -52,7 +54,7 @@ impl TextEditor {
 		};
 		let mut wm = WmConnection::connect()?;
 		let window_title = format!("htext - {path}\0");
-		let win_id = wm.create_window(50, 50, FONTX*COLS + PADX*2, FONTY * (ROWS + 2) + PADY * 2, window_title.as_bytes())?;
+		let win_id = wm.create_window(50, 50, WIN_W, WIN_H, window_title.as_bytes())?;
 		let mut file_stat = Stat {
 			..Default::default()
 		};
@@ -183,6 +185,8 @@ impl TextEditor {
 
 	pub fn redraw(&mut self) -> Result<(), i64> {
 		let mut y = 0;
+
+		self.wm.fill_rect(self.win_id, 0, 0, WIN_W, WIN_H-16, 0x696969)?;
 
 		let wrapped_lines = self.buffer
 			.split(|&b| b == b'\n')

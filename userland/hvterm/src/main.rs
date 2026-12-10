@@ -46,6 +46,8 @@ struct Terminal {
 	ansi: AnsiState,
 	ansi_args: [u8; 16],
 	ansi_arg_len: usize,
+	dirty_rows: [bool; ROWS],
+	need_clear: bool,
 }
 
 impl Terminal {
@@ -58,6 +60,8 @@ impl Terminal {
 			ansi: AnsiState::Normal,
 			ansi_args: [0; 16],
 			ansi_arg_len: 0,
+			dirty_rows: [true; ROWS],
+			need_clear: true,
 		}
 	}
 
@@ -89,21 +93,35 @@ impl Terminal {
 	fn write_plain(&mut self, b: u8) {
         match b {
             b'\r' => { self.cursor_col = 0; }
-            b'\n' => { self.cursor_row += 1; self.cursor_col = 0; self.scroll_if_needed(); }
+            b'\n' => {
+				self.mark_row(self.cursor_row);
+				self.cursor_row += 1;
+				self.mark_row(self.cursor_row);
+				self.cursor_col = 0;
+				self.scroll_if_needed();
+			}
 			b'\t' => {
 				let stop = (self.cursor_col / 8 + 1) * 8;
+				self.mark_row(self.cursor_row);
 				self.cursor_col = stop.min(COLS - 1);
+				self.mark_row(self.cursor_row);
 			}
             0x08 => {
-				if self.cursor_col > 0 { self.cursor_col -= 1; }
+				if self.cursor_col > 0 {
+					self.mark_row(self.cursor_row);
+					self.cursor_col -= 1;
+					self.mark_row(self.cursor_row);
+				}
 				self.set_cell(b' ');
 			}
             0x20..=0x7e => {
                 self.set_cell(b);
                 self.cursor_col += 1;
                 if self.cursor_col >= COLS {
+					self.mark_row(self.cursor_row);
                     self.cursor_col = 0;
                     self.cursor_row += 1;
+					self.mark_row(self.cursor_row);
                     self.scroll_if_needed();
                 }
             }
@@ -139,6 +157,8 @@ impl Terminal {
 				for line in &mut self.grid {
 					line.fill(Cell::blank());
 				}
+				self.mark_all();
+				self.need_clear = true;
 			}
 			_ => {}
 		}
@@ -177,6 +197,7 @@ impl Terminal {
 	fn set_cell(&mut self, ch: u8) {
         if self.cursor_row < ROWS && self.cursor_col < COLS {
             self.grid[self.cursor_row][self.cursor_col] = Cell { ch, fg: self.fg };
+			self.mark_row(self.cursor_row);
         }
     }
 
@@ -186,33 +207,56 @@ impl Terminal {
             self.grid.push(vec![Cell::blank(); COLS]);
             self.cursor_row -= 1;
         }
+		self.mark_all();
     }
 
     fn redraw(&mut self) -> Result<(), i64> {
-        let w = COLS as i32 * FONT_W;
-        let h = ROWS as i32 * FONT_H;
-        self.wm.fill_rect(self.win, 0, 0, w + 2*PAD, h+2*PAD, BACKGROUND_COLOR)?;
-        for (row, line) in self.grid.iter().enumerate() {
+		if self.need_clear {
+			let w = COLS as i32 * FONT_W;
+			let h = ROWS as i32 * FONT_H;
+	        self.wm.fill_rect(self.win, 0, 0, w + 2*PAD, h+2*PAD, BACKGROUND_COLOR)?;
+			self.need_clear = false;
+		}
+
+
+		for row in 0..ROWS {
+			if !self.dirty_rows[row] {
+				continue;
+			}
+			let y = PAD + row as i32 * FONT_H;
+			self.wm.fill_rect(self.win, PAD, y, COLS as i32 * FONT_W, FONT_H, BACKGROUND_COLOR)?;
+			let line = &self.grid[row];
 			let end = line.iter().rposition(|c| c.ch != b' ').map(|i| i + 1).unwrap_or(0);
 			let mut i = 0;
 			while i < end {
 				let color = line[i].fg;
 				let start = i;
 				i += 1;
-				while i < end && line[i].fg == color { i += 1; }
-				let bytes: Vec<u8> = line[start..i].iter().map(|c| c.ch).collect();
-                self.wm.draw_text(self.win, PAD + start as i32 * FONT_W, PAD + row as i32 * FONT_H,
-                                  &bytes, color, 1)?;
+				while i < end && line[i].fg == color {
+					i += 1;
+				}
+				let mut bytes = [0u8; COLS];
+				for (n,cell) in line[start..i].iter().enumerate() {
+					bytes[n] = cell.ch;
+				}
+				self.wm.draw_text(
+					self.win, 
+					PAD + start as i32 * FONT_W, 
+					y, 
+					&bytes[..i - start], 
+					color, 
+				1
+				)?;
 			}
-        }
-        let cx = PAD + self.cursor_col as i32 * FONT_W;
-        let cy = PAD + self.cursor_row as i32 * FONT_H;
-        self.wm.fill_rect(self.win, cx, cy, FONT_W, FONT_H, FOREGROUND_COLOR)?;
-		if self.cursor_row < ROWS && self.cursor_col < COLS {
-			let ch = self.grid[self.cursor_row][self.cursor_col].ch;
-			if ch != b' ' {
-				self.wm.draw_text(self.win, cx, cy, &[ch], FOREGROUND_COLOR, 1)?;
+			if row == self.cursor_row {
+				let cx = PAD + self.cursor_col as i32 * FONT_W;
+				self.wm.fill_rect(self.win, cx, y, FONT_W, FONT_H, FOREGROUND_COLOR)?;
+				let ch = self.grid[row][self.cursor_col].ch;
+				if ch != b' ' {
+					self.wm.draw_text(self.win, cx, y, &[ch], FOREGROUND_COLOR, 1)?;
+				}
 			}
+			self.dirty_rows[row] = false;
 		}
         self.wm.present(self.win)?;
         Ok(())
@@ -247,6 +291,17 @@ impl Terminal {
         }
         Ok(())
     }
+
+	fn mark_row(&mut self, row:usize) {
+		if row < ROWS {
+			self.dirty_rows[row] = true;
+		}
+	}
+
+	fn mark_all(&mut self) {
+		self.dirty_rows = [true; ROWS];
+	}
+
 }
 
 const VGA: [u32; 8] = [

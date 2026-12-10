@@ -1,4 +1,4 @@
-use alloc::{string::String, vec::Vec};
+use alloc::{string::String, vec, vec::Vec};
 use uhv::{graphics::{Color, Line, Rect}, protocol::{WmEvent, WmRequest}};
 
 use crate::canvas::Canvas;
@@ -6,6 +6,8 @@ use crate::canvas::Canvas;
 const TITLE_BAR_H: i32 = 16;
 const TITLE_PAD_X: i32 = 4;
 pub type ClientId = u32;
+
+const DEFAULT_BACKGROUND_COLOR: u32 = 0x696969;
 
 pub struct ManagedWindow {
 	pub id: u32,
@@ -19,13 +21,14 @@ pub struct ManagedWindow {
 	pub ops: Vec<DrawOp>,
 	pub front: Vec<DrawOp>,
 	pub dirty: bool,
-	pub close_btn: Rect
+	pub close_btn: Rect,
+	pub pixels: Vec<u32>
 }
 
 
 pub enum DrawOp {
 	FillRect { x: i32, y: i32, w: i32, h: i32, color: u32 },
-	DrawText { x: i32, y: i32, text:String, color: u32, scale: u32 },
+	DrawText { x: i32, y: i32, text:[u8;128], color: u32, scale: u32 },
 	DrawLine { x0: i32, y0: i32, x1: i32, y1: i32, w:u32, color: u32 },
 }
 
@@ -41,6 +44,13 @@ pub struct WindowManager {
 	prev_left: bool,
 	screen_w: i32,
 	screen_h: i32,
+	pub under_cursor: [u32; CURSOR_W * CURSOR_H],
+	pub under_x: i32,
+	pub under_y: i32,
+	damage_x: i32,
+	damage_y: i32,
+	damage_w: i32,
+	damage_h: i32,
 }
 
 struct DragState {
@@ -49,6 +59,8 @@ struct DragState {
     grab_dy: i32,
 }
 
+pub const CURSOR_W: usize = 13;
+pub const CURSOR_H: usize = 23;
 
 impl WindowManager {
 	pub fn new(screen_w: i32, screen_h: i32) -> Self {
@@ -63,9 +75,19 @@ impl WindowManager {
 			prev_left: false,
 			screen_w,
 			screen_h,
+			under_cursor: [0; CURSOR_W * CURSOR_H],
+			under_x: 0,
+			under_y: 0,
+			damage_x: 0,
+			damage_y: 0,
+			damage_w: 0,
+			damage_h: 0,
 		}
 	}
 	
+	pub fn cursor_x(&self) -> i32 { self.cursor_x }
+	pub fn cursor_y(&self) -> i32 { self.cursor_y }
+
 	pub fn handle_request<F>(&mut self, client: ClientId, req: WmRequest, mut reply: F)
 	where 
 		F: FnMut(ClientId, WmEvent),
@@ -75,6 +97,8 @@ impl WindowManager {
 				let title = decode_fixed_str(&title);
 				let id = self.next_window_id;
 				self.next_window_id += 1;
+				let cw = w as usize;
+				let ch = (h - TITLE_BAR_H) as usize;
 				let win = ManagedWindow {
 					id,
 					owner: client,
@@ -86,7 +110,8 @@ impl WindowManager {
 					ops: Vec::new(),
 					front: Vec::new(),
 					dirty: true,
-					close_btn: Rect::new((x + w.max(50)) - 15, (y + TITLE_BAR_H) - 15, 14, 14)
+					close_btn: Rect::new((x + w.max(50)) - 15, (y + TITLE_BAR_H) - 15, 14, 14),
+					pixels: vec![DEFAULT_BACKGROUND_COLOR; cw * ch],
 				};
 
 				self.windows.push(win);
@@ -113,7 +138,7 @@ impl WindowManager {
 					if win.owner == client {
 						win.ops.push(DrawOp::DrawText {
 							x, y,
-							text: decode_fixed_str(&text),
+							text,
 							color,
 							scale,
 						});
@@ -123,7 +148,7 @@ impl WindowManager {
 			}
 			WmRequest::Present { id } => {
 				if let Some(win) = self.window_mut(id) {
-					win.front = core::mem::take(&mut win.ops);
+					Self::paint_front(win);
 					win.dirty = true;
 				}
             }
@@ -188,10 +213,19 @@ impl WindowManager {
 			let w = self.window_ref(id).map(|w| w.w).unwrap_or(0);
 			let new_x = dx.clamp(-w / 2, self.screen_w - w / 2);
 			let new_y = dy.clamp(0, self.screen_h - TITLE_BAR_H);
-			if let Some(win) = self.window_mut(id) {
+			let moved = if let Some(win) = self.window_mut(id) {
+				let old = (win.x, win.y, win.w, win.h);
 				win.x = new_x;
 				win.y = new_y;
 				win.dirty = true;
+				Some(old)
+			} else {
+				None
+			};
+
+			if let Some((old_x, old_y, w, h)) = moved {
+				self.mark_damage(old_x, old_y, w, h);
+				self.mark_damage(new_x, new_y, w, h);
 			}
 		}
 
@@ -222,44 +256,33 @@ impl WindowManager {
 	pub fn compose(&mut self, canvas: &mut Canvas) {
 		canvas.clear(0x000000);
 		for win in &mut self.windows {
-			canvas.fill_rect(win.x, win.y, win.w, win.h, win.color);
-			let tb = lighten(win.color, 5);
-			canvas.fill_rect(win.x, win.y, win.w, TITLE_BAR_H, tb);
-			canvas.draw_str(
-				&win.title,
-				win.x + TITLE_PAD_X,
-				win.y + (TITLE_BAR_H - 8) / 2,
-				Color::black().as_u32(),
-				1,
-			);
-			//Draw the title bar buttons
-			//close btn
-			win.close_btn.set_pos((win.x + win.w) - 15, (win.y + TITLE_BAR_H) - 15);
-			canvas.fill_rect(win.close_btn.x(), win.close_btn.y(), win.close_btn.w(), win.close_btn.h(), Color::red().as_u32());
-			canvas.draw_line(&Line::new(win.close_btn.x()+5, win.close_btn.y()+5, (win.close_btn.x() + win.close_btn.w())-5, (win.close_btn.y()+win.close_btn.h())-5));
-			canvas.draw_line(&Line::new((win.close_btn.x() + win.close_btn.w())-5, win.close_btn.y()+5, win.close_btn.x()+5, (win.close_btn.y()+win.close_btn.h())-5));
-
-			for op in &win.front {
-				match op {
-					DrawOp::FillRect { x, y, w, h, color } => {
-						canvas.fill_rect_at(win.x, win.y + TITLE_BAR_H, *x, *y, *w, *h, *color)
-					}
-					DrawOp::DrawText { .. } => {
-						draw_text_op(canvas, win.x, win.y+TITLE_BAR_H, op)
-					}
-					DrawOp::DrawLine { .. } => {
-						draw_line_op(canvas, win.x, win.y, op)
-					}
-				}
-			}
-			win.dirty = false;
+			Self::draw_window(canvas, win);
 		}
-
-		self.draw_cursor(canvas);
-
 	}
 
-	fn draw_cursor(&self, canvas: &mut Canvas) {
+	fn draw_window(canvas: &mut Canvas, win: &mut ManagedWindow) {
+		let ch = (win.h - TITLE_BAR_H).max(0) as usize;
+		canvas.blit(win.x, win.y + TITLE_BAR_H, &win.pixels, win.w.max(0) as usize, ch);
+		let tb = lighten(win.color, 5);
+		canvas.fill_rect(win.x, win.y, win.w, TITLE_BAR_H, tb);
+		canvas.draw_str(
+			&win.title,
+			win.x + TITLE_PAD_X,
+			win.y + (TITLE_BAR_H - 8) / 2,
+			Color::black().as_u32(),
+			1,
+		);
+		//Draw the title bar buttons
+		//close btn
+		win.close_btn.set_pos((win.x + win.w) - 15, (win.y + TITLE_BAR_H) - 15);
+		canvas.fill_rect(win.close_btn.x(), win.close_btn.y(), win.close_btn.w(), win.close_btn.h(), Color::red().as_u32());
+		canvas.draw_line(&Line::new(win.close_btn.x()+5, win.close_btn.y()+5, (win.close_btn.x() + win.close_btn.w())-5, (win.close_btn.y()+win.close_btn.h())-5));
+		canvas.draw_line(&Line::new((win.close_btn.x() + win.close_btn.w())-5, win.close_btn.y()+5, win.close_btn.x()+5, (win.close_btn.y()+win.close_btn.h())-5));
+
+		win.dirty = false;
+	}
+
+	pub fn draw_cursor(&self, canvas: &mut Canvas) {
 		let (x,y) = (self.cursor_x, self.cursor_y);
 		let s = 2;
 		let points = [
@@ -283,6 +306,28 @@ impl WindowManager {
 		}
 	}
 
+	pub fn place_cursor(&mut self, canvas: &mut Canvas) {
+		canvas.read_rect(self.cursor_x, self.cursor_y, &mut self.under_cursor);
+		self.under_x = self.cursor_x;
+		self.under_y = self.cursor_y;
+		self.draw_cursor(canvas);
+	}
+
+	pub fn move_cursor(&mut self, canvas: &mut Canvas) -> (i32,i32,i32,i32) {
+		let old_x = self.under_x;
+		let old_y = self.under_y;
+		canvas.write_rect(old_x, old_y, &self.under_cursor);
+		canvas.read_rect(self.cursor_x, self.cursor_y, &mut self.under_cursor);
+		self.under_x = self.cursor_x;
+		self.under_y = self.cursor_y;
+		self.draw_cursor(canvas);
+		let x = old_x.min(self.cursor_x);
+		let y = old_y.min(self.cursor_y);
+		let r = old_x.max(self.cursor_x) + CURSOR_W as i32;
+		let b = old_y.max(self.cursor_y) + CURSOR_H as i32;
+		(x, y, r - x, b - y)
+	}
+
 	fn window_ref(&self, id: u32) -> Option<&ManagedWindow> {
 		self.windows.iter().find(|w| w.id == id)
 	}
@@ -295,7 +340,17 @@ impl WindowManager {
 	}
 
 	fn destroy_window(&mut self, id: u32) {
+		let old = if let Some(win) = self.window_ref(id) {
+			Some((win.x, win.y, win.w, win.h))
+		} else {
+			None
+		};
 		self.windows.retain(|w| w.id != id);
+
+		if let Some((x,y,w,h)) = old {
+			self.mark_damage(x, y, w, h);
+		}
+
 		if self.focused == Some(id) { self.focused = None; }
 		if self.drag.as_ref().map(|d| d.window_id) == Some(id) { self.drag = None}
 	}
@@ -337,6 +392,97 @@ impl WindowManager {
 	pub fn focused(&self) -> Option<u32> {
 		self.focused
 	}
+
+	fn mark_damage(&mut self, x: i32, y: i32, w: i32, h: i32) {
+		if w <= 0 || h <= 0 { return; }
+		if self.damage_w == 0 || self.damage_h == 0 {
+			self.damage_x = x;
+			self.damage_y = y;
+			self.damage_w = w;
+			self.damage_h = h;
+			return;
+		}
+
+		let x1 = self.damage_x.min(x);
+		let y1 = self.damage_y.min(y);
+		let x2 = (self.damage_x + self.damage_w).max(x + w);
+		let y2 = (self.damage_y + self.damage_h).max(y + h);
+		self.damage_x = x1;
+		self.damage_y = y1;
+		self.damage_w = x2 - x1;
+		self.damage_h = y2 - y1;
+	}
+
+	pub fn repair(&mut self, canvas: &mut Canvas) -> (i32,i32,i32,i32) {
+		let old_cx = self.under_x;
+		let old_cy = self.under_y;
+		canvas.write_rect(old_cx, old_cy, &self.under_cursor);
+
+		let mut extra = [(0i32,0,0,0); 16];
+		let mut n = 0;
+		for win in &self.windows {
+			if win.dirty && n < extra.len() {
+				extra[n] = (win.x, win.y, win.w, win.h);
+				n += 1;
+			}
+		}
+		for &(x,y,w,h) in &extra[..n] {
+			self.mark_damage(x, y, w, h);
+		}
+
+		let dx = self.damage_x;
+		let dy = self.damage_y;
+		let dw = self.damage_w;
+		let dh = self.damage_h;
+		self.damage_w = 0;
+		self.damage_h = 0;
+		canvas.fill_rect(dx, dy, dw, dh, 0x000000);
+
+		let mut x = dx;
+		let mut y = dy;
+		let mut right = dx + dw;
+		let mut bottom = dy + dh;
+		for win in &mut self.windows {
+			if !rect_overlap(win.x, win.y, win.w, win.h, dx, dy, dw, dh) {
+				continue;
+			}
+			x = x.min(win.x);
+			y = y.min(win.y);
+			right = right.max(win.x + win.w);
+			bottom = bottom.max(win.y + win.h);
+			Self::draw_window(canvas, win);
+		}
+		self.place_cursor(canvas);
+
+		let cw = CURSOR_W as i32;
+		let ch = CURSOR_H as i32;
+		x = x.min(old_cx).min(self.under_x);
+		y = y.min(old_cy).min(self.under_y);
+		right = right.max(old_cx + cw).max(self.under_x + cw);
+		bottom = bottom.max(old_cy + ch).max(self.under_y + ch);
+
+		(x,y,right-x, bottom-y)
+	}
+	fn paint_front(win: &mut ManagedWindow) {
+		let cw = win.w.max(0) as usize;
+		let ch = (win.h - TITLE_BAR_H).max(0) as usize;
+		let pixels = core::mem::take(&mut win.pixels);
+		let mut client = Canvas::from_buf(cw, ch, pixels);
+		for op in win.ops.drain(..) {
+			match &op {
+				DrawOp::FillRect { x, y, w, h, color } => {
+					client.fill_rect(*x, *y, *w, *h, *color);
+				},
+				DrawOp::DrawText { .. } => {
+					draw_text_op(&mut client, 0, 0, &op);
+				},
+				DrawOp::DrawLine { .. } => {
+					draw_line_op(&mut client, 0, -TITLE_BAR_H, &op);
+				}
+			}
+		}
+		win.pixels = client.into_buf();
+	}
 }
 
 fn decode_fixed_str(bytes: &[u8]) -> String {
@@ -352,7 +498,9 @@ fn lighten(c: u32, amount: u32) -> u32 {
 
 fn draw_text_op(canvas: &mut Canvas, ox: i32, oy: i32, op: &DrawOp) {
     if let DrawOp::DrawText { x, y, text, color, scale } = op {
-        canvas.draw_str(text, ox + x, oy + y, *color, *scale);
+		let n = text.iter().position(|&b| b==0).unwrap_or(text.len());
+		let s = core::str::from_utf8(&text[..n]).unwrap_or("");
+		canvas.draw_str(s, ox + x, oy + y, *color, *scale);
     }
 }
 
@@ -369,3 +517,8 @@ fn draw_line_op(canvas: &mut Canvas, ox: i32, oy: i32, op: &DrawOp) {
 	}
 
 }
+
+fn rect_overlap(ax: i32, ay: i32, aw: i32, ah: i32, bx: i32, by: i32, bw: i32, bh: i32) -> bool {
+	ax < bx + bw && ax + aw > bx && ay < by + bh && ay + ah > by
+}
+

@@ -4,6 +4,7 @@ use crate::{drivers::display::{FBDEV, fbdev::{FbFixScreenInfo, FbVarScreenInfo}}
 
 pub const FBIOGET_VSCREENINFO: u64 = 0x4600;
 pub const FBIOGET_FSCREENINFO: u64 = 0x4602;
+pub const FBIO_MARK_DIRTY: u64 = 0x4603;
 
 #[derive(Debug)]
 pub struct FbInode {
@@ -68,6 +69,15 @@ impl Inode for FbInode {
 				let info = &fbdev.get_var_screeninfo() as *const FbVarScreenInfo as *const u8;
 				let slice = unsafe { slice::from_raw_parts(info, len) };
 				buf[0..len].copy_from_slice(slice);
+			}
+			FBIO_MARK_DIRTY => {
+				if buf.len() < 16 { return Err(KernelErrors::EINVAL); }
+				let x = u32::from_le_bytes([buf[0], buf[1], buf[2], buf[3]]);
+				let y = u32::from_le_bytes([buf[4], buf[5], buf[6], buf[7]]);
+				let w = u32::from_le_bytes([buf[8], buf[9], buf[10], buf[11]]);
+				let h = u32::from_le_bytes([buf[12], buf[13], buf[14], buf[15]]);
+				FBDEV.lock().mark_dirty(x, y, w, h);
+				return Ok(())
 			}
 			_ => {
 				return Err(KernelErrors::ENOTTY);

@@ -1,3 +1,5 @@
+use core::cmp::{max, min};
+
 use spin::Mutex;
 use x86_64::{PhysAddr, VirtAddr};
 
@@ -23,6 +25,10 @@ pub struct FbDevice {
 	live_pitch: u64,
 	back_phys: PhysAddr,
 	back_frames: usize,
+	dirty_x: u32,
+	dirty_y: u32,
+	dirty_w: u32,
+	dirty_h: u32,
 }
 
 impl FbDevice {
@@ -45,6 +51,10 @@ impl FbDevice {
 			live_pitch: fb.pitch,
 			back_phys,
 			back_frames: frames,
+			dirty_x: 0,
+			dirty_y: 0,
+			dirty_w: 0,
+			dirty_h: 0,
 		}
 	}
 	pub fn info(&self) -> FbInfo { self.info }
@@ -127,6 +137,57 @@ impl FbDevice {
 			blue: FbBitfield { offset: 0, length: 8, msb_right: 0 },
 			transp: FbBitfield { offset: 24, length: 8, msb_right: 0 },
 			..Default::default()
+		}
+	}
+
+	///mark the whole screen dirty
+	pub fn mark_screen_dirty(&mut self) {
+		self.mark_dirty(0, 0, self.info.width, self.info.height);
+	}
+
+	pub fn mark_dirty(&mut self, x: u32, y: u32, w: u32, h: u32) {
+
+		if x >= self.info.width || y >= self.info.height { return; }
+
+		let w = min(w, self.info.width - x);
+		let h = min(h, self.info.height - y);
+
+		//If any of the width or height of a dirty rectangle is zero, I consider that it doesn't exist
+		if w == 0 || h == 0 { return; }
+		//Check if the rectangle is outside the fb
+
+		if self.dirty_h > 0 && self.dirty_w > 0 {
+			//already a dirty rectangle, find the smallest rectangle that cover both.
+
+			let new_dirty_x1 = min(x, self.dirty_x);
+			let new_dirty_y1 = min(y, self.dirty_y);
+
+			let new_dirty_x2 = max(x + w, self.dirty_x + self.dirty_w);
+			let new_dirty_y2 = max(y + h, self.dirty_y + self.dirty_h);
+			
+			self.dirty_x = new_dirty_x1;
+			self.dirty_y = new_dirty_y1;
+			self.dirty_w = new_dirty_x2 - new_dirty_x1;
+			self.dirty_h = new_dirty_y2 - new_dirty_y1;
+
+		} else {
+			self.dirty_x = x;
+			self.dirty_y = y;
+			self.dirty_w = w;
+			self.dirty_h = h;
+		}
+	}
+
+	pub fn take_dirty(&mut self) -> Option<(u32, u32, u32, u32)> {
+		if self.dirty_w == 0 {
+			return None;
+		} else {
+			let coord = (self.dirty_x, self.dirty_y, self.dirty_w, self.dirty_h);
+			self.dirty_x = 0;
+			self.dirty_y = 0;
+			self.dirty_w = 0;
+			self.dirty_h = 0;
+			return Some(coord);
 		}
 	}
 

@@ -5,7 +5,7 @@ use lazyinit::LazyInit;
 use spin::Mutex;
 
 use super::display::KernelDisplay;
-use crate::{drivers::display::fbdev::FbDevice, klog};
+use crate::{drivers::display::{FBDEV, fbdev::FbDevice}, klog};
 
 pub static KONSOLE: Mutex<lazyinit::LazyInit<KernelConsole>> = Mutex::new(LazyInit::new()); 
 
@@ -281,7 +281,9 @@ pub fn _console_print(args: fmt::Arguments) {
 		let mut l = KONSOLE.lock();
 		let _ = l.write_fmt(args);
 		drop(l);
+		FBDEV.lock().mark_screen_dirty();
 	});
+
 }
 
 pub fn _console_eprint(args: fmt::Arguments) {
@@ -291,6 +293,7 @@ pub fn _console_eprint(args: fmt::Arguments) {
 		let args = format_args!("\x1b[31m{}\x1b[0m", args);
 		let _ = l.write_fmt(args);
 		drop(l);
+		FBDEV.lock().mark_screen_dirty();
 	});
 }
 
@@ -301,6 +304,8 @@ pub fn write_bytes(data: &[u8]) {
 		konsole.write_char(b);
 		crate::drivers::serial::write_byte(b);
 	}
+	drop(konsole);
+	FBDEV.lock().mark_screen_dirty();
 }
 
 fn vga_color(index: usize, bright: bool) -> Rgb888 {

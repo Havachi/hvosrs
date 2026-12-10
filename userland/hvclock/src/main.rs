@@ -22,6 +22,9 @@ extern "Rust" fn main(_: isize, _: *const *const u8) -> i32 {
 	let mut timebuf = [0u8;32];
 	loop {
 		let text: &[u8] = fmt_hms_buf(dt.millis, &mut timebuf);
+		if wm.fill_rect(win, 0, 0, 200, 140-16, 0x696969).is_err(){
+			break;
+		};
 		if wm.fill_rect(win, ((200 - (16*text.len() as i32)) / 2) - 5, ((140-16)/2-8)- 5, 5 + (16*text.len() as i32) + 5 , 10 + 16, 0x0).is_err(){
 			break;
 		}

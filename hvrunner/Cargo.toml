@@ -24,4 +24,5 @@ run-args = [
 	"-rtc", "base=utc,clock=host",
 	"-drive", "file=nvmeext2.qcow2,if=none,id=nvm2",
 	"-device", "nvme,drive=nvm2,serial=B16B00B6",
+	"-accel", "kvm",
 ]
