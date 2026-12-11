@@ -2,7 +2,7 @@
 use core::sync::atomic::AtomicU32;
 
 use alloc::{sync::Arc, vec::Vec};
-use x86_64::{PhysAddr, VirtAddr, structures::paging::{Page, PageTableFlags, PhysFrame, Size4KiB}};
+use x86_64::{PhysAddr, VirtAddr, registers::model_specific::FsBase, structures::paging::{Page, PageTableFlags, PhysFrame, Size4KiB}};
 
 use crate::{arch::x86_64::{
 	asm::current_cr3,
@@ -80,18 +80,21 @@ pub struct Process {
 	pub wake_tick: u32,
 	pub next_pid: Option<ProcessId>,
 	pub priority: Priority,
-	pub fd_table: [Option<VfsFile>; MAX_FD_PER_PROCESS],
 	pub fork_resume_frame: Option<SyscallFrame>,
 	pub exit_code: u32,
 	pub blocked_by: Option<BlockedBy>,
+	pub syscall_user_cr3: u64,
+	pub mm: Arc<spin::Mutex<MmState>>,
+	pub fs_base: u64,
+}
+
+pub struct MmState {
+	pub fd_table: [Option<VfsFile>; MAX_FD_PER_PROCESS],
 	pub heap_start: u64,
 	pub brk: u64,
 	pub cwd: Option<Arc<VfsDentry>>,
-	pub syscall_user_cr3: u64,
 	pub vmas: VmaMap,
 }
-
-
 
 impl Process {
 
@@ -136,15 +139,18 @@ impl Process {
 			next_pid: None,
 			kstack_top,
 			ctx: CpuContext::new(),
-			fd_table,
 			fork_resume_frame: None,
 			exit_code: 0,
 			blocked_by: None,
-			heap_start: USER_HEAP_START,
-			brk: USER_HEAP_START,
-			cwd: root_ino,
 			syscall_user_cr3: 0,
-			vmas: VmaMap::new(),
+			mm: Arc::new(spin::Mutex::new(MmState {
+				fd_table,
+				heap_start: USER_HEAP_START,
+				brk: USER_HEAP_START,
+				cwd: root_ino,
+				vmas: VmaMap::new() 
+			})),
+			fs_base: 0,
 		}
 	}
 
@@ -181,15 +187,18 @@ impl Process {
 			next_pid: None,
 			kstack_top: kernel_stack_top,
 			ctx: CpuContext::new(),
-			fd_table,
 			fork_resume_frame: None,
 			exit_code: 0,
 			blocked_by: None,
-			heap_start: 0,
-			brk: 0,
-			cwd: None,
 			syscall_user_cr3: 0,
-			vmas: VmaMap::new(),
+			mm: Arc::new(spin::Mutex::new(MmState {
+				fd_table,
+				heap_start: 0,
+				brk: 0,
+				cwd: None,
+				vmas: VmaMap::new()
+			})),
+			fs_base: 0,
 		}
 	}
 
@@ -213,6 +222,8 @@ impl Process {
 		self.blocked_by = None;
 		self.state = ProcessState::Ready;
 	}
+
+
 }
 
 pub fn fork_child_from(parent: &Process, frame: &SyscallFrame) -> Result<Process, KernelErrors> {
@@ -241,6 +252,16 @@ pub fn fork_child_from(parent: &Process, frame: &SyscallFrame) -> Result<Process
 		}
 	}
 
+	let parent_mm = parent.mm.lock();
+	let child_mm = MmState {
+		fd_table: parent_mm.fd_table.clone(),
+		heap_start: parent_mm.heap_start,
+		brk: parent_mm.brk,
+		cwd: parent_mm.cwd.clone(),
+		vmas: parent_mm.vmas.clone(),
+	};
+	drop(parent_mm);
+
 	Ok(
 		Process {
 			pid: child_pid,
@@ -249,21 +270,50 @@ pub fn fork_child_from(parent: &Process, frame: &SyscallFrame) -> Result<Process
 			ctx: CpuContext::new(),
 			cr3: child_cr3,
 			rsp: frame.user_rsp,
-			fd_table: parent.fd_table.clone(),
 			krsp: ksp as u64,
 			kstack_top: kernel_stack_top,
 			ticks: 0, wake_tick: 0, next_pid: None, priority: Priority::Critial,
 			fork_resume_frame: Some(*frame),
 			exit_code: 0,
 			blocked_by: None,
-			heap_start: parent.heap_start,
-			brk: parent.brk,
-			cwd: parent.cwd.clone(),
 			syscall_user_cr3: 0,
-			vmas: parent.vmas.clone()
+			mm: Arc::new(spin::Mutex::new(child_mm)),
+			fs_base: parent.fs_base,
 		}
 	)
+}
 
+pub fn clone_thread_from(parent: &Process, entry: u64, user_rsp: u64, tls: u64) -> Result<Process, KernelErrors> {
+	if entry == 0 || user_rsp == 0 {
+		return Err(KernelErrors::EINVAL);
+	}
+
+	let child_pid = get_next_pid();
+	if child_pid as usize >= MAX_PROCESS {
+		return Err(KernelErrors::EAGAIN);
+	}
+
+	let (krsp, kstack_top) = 
+		kernel_stack_bootstrap(user_rsp, entry, exit_to_user as *const () as u64);
+	Ok(
+		Process {
+			pid: child_pid,
+			ppid: parent.pid,
+			state: ProcessState::Ready,
+			ctx: CpuContext::new(),
+			cr3: parent.cr3,
+			rsp: user_rsp,
+			krsp,
+			kstack_top,
+			ticks: 0, wake_tick: 0, next_pid: None, priority: Priority::Critial,
+			fork_resume_frame: None,
+			exit_code: 0,
+			blocked_by: None,
+			syscall_user_cr3: 0,
+			mm: parent.mm.clone(),
+			fs_base: tls,
+		}
+	)
 }
 
 fn _thread_exit_stub() -> ! {
@@ -316,8 +366,14 @@ pub fn exec_replace_image(process: &mut Process, elf_bytes: &[u8], argv: &[Vec<u
 	process.cr3 = new_cr3_frame.start_address().as_u64();
 	process.rsp = user_rsp;
 	process.fork_resume_frame = None;
-	process.brk = USER_HEAP_START;
-	process.heap_start = USER_HEAP_START;
+	{
+		let mut mm = process.mm.lock();
+		mm.brk = USER_HEAP_START;
+		mm.heap_start = USER_HEAP_START;
+		mm.vmas = VmaMap::new();
+	}
+	process.fs_base = 0;
+	FsBase::write(VirtAddr::new(0));
 	(process.krsp, process.kstack_top) =
 		kernel_stack_bootstrap(user_rsp, entry, exit_to_user as *const () as u64);
 	set_tss_rsp0(VirtAddr::new(process.kstack_top));
@@ -440,19 +496,23 @@ pub fn reap(pid: ProcessId) {
 	let mut wakepipes= false;
 	if let Some(proc) = pt[pid as usize].take().as_mut() {
 		if proc.pid == 0 { drop(pt);return; }
-		let mut allocator = KERNEL_FRAME_ALLOCATOR.lock();
-		free_page_table(proc.cr3, &mut *allocator);
-		drop(allocator);
-
+		let cr3 = proc.cr3;
+		let shared = pt.iter().flatten().any(|other| other.cr3 == cr3);
+		if !shared {
+			let mut allocator = KERNEL_FRAME_ALLOCATOR.lock();
+			free_page_table(proc.cr3, &mut *allocator);
+		}
 		free_kernel_stack(proc.kstack_top);
 
-		for fd in proc.fd_table.as_mut() {
-
-			let file = fd.take();
-
-			if file.is_some() {
-				if file.unwrap().inode.itype() == VfsInodeType::FIFO {
-					wakepipes = true;
+		let last = Arc::strong_count(&proc.mm) == 1;
+		if last {
+			let mut mm = proc.mm.lock();
+			for fd in mm.fd_table.as_mut() {
+				let file = fd.take();
+				if file.is_some() {
+					if file.unwrap().inode.itype() == VfsInodeType::FIFO {
+						wakepipes = true;
+					}
 				}
 			}
 		}
@@ -485,66 +545,34 @@ fn free_kernel_stack(kstack_top: u64) {
 }
 
 pub fn get_cwd() -> Option<Arc<VfsDentry>>{
-	let current_pid = CURRENT_PID.load(core::sync::atomic::Ordering::Relaxed);
-
-	let pt = PROCESS_TABLE.lock();
-	if current_pid > pt.len() as u32 {
-		return None;
-	}
-	if let Some(proc) = pt[current_pid as usize].as_ref() {
-		proc.cwd.clone()
-	} else {
-		None
-	}
+	let mm = current_mm()?;
+	let guard = mm.lock();
+	guard.cwd.clone()
 }
 
 pub fn set_cwd(cwd: Arc<VfsDentry>){
-	let current_pid = CURRENT_PID.load(core::sync::atomic::Ordering::Relaxed);
-	let mut pt = PROCESS_TABLE.lock();
-	if let Some(proc) = pt[current_pid as usize].as_mut() {
-		proc.cwd = Some(cwd);
+	if let Some(mm) = current_mm() {
+		let mut guard = mm.lock();
+		guard.cwd = Some(cwd);
 	}
 }
 
 pub fn get_file(fd: u64) -> Option<VfsFile>{
-	let current_pid = CURRENT_PID.load(core::sync::atomic::Ordering::Relaxed);
-	let pt = PROCESS_TABLE.lock();
-	if let Some(proc) = pt[current_pid as usize].as_ref() {
-		proc.fd_table[fd as usize].clone()
-	} else {
-		None
-	}
+	let mm = current_mm()?;
+	let guard = mm.lock();
+	let fdt = &guard.fd_table;
+	fdt.get(fd as usize)?.clone()
 }
 
 pub fn get_proc_vmas() -> Option<VmaMap>  {
-	let current_pid = CURRENT_PID.load(core::sync::atomic::Ordering::Relaxed);
-	let pt = PROCESS_TABLE.lock();
-	let idx = current_pid as usize;
-	if idx >= pt.len() {
-		return None;
-	}
-
-	if let Some(proc) = pt[idx].as_ref() {
-		Some(proc.vmas.clone())
-	} else {
-		None
-	}
+	let mm = current_mm()?;
+	let guard = mm.lock();
+	Some(guard.vmas.clone())
 }
 
 pub fn set_proc_vmas(vmas: VmaMap) -> Result<(), KernelErrors> {
-	let current_pid = CURRENT_PID.load(core::sync::atomic::Ordering::Relaxed);
-	let mut pt = PROCESS_TABLE.lock();
-	let idx = current_pid as usize;
-	if idx >= pt.len() {
-		return Err(KernelErrors::EINVAL);
-	}
-
-	if let Some(proc) = pt[idx].as_mut() {
-		proc.vmas = vmas;
-	} else {
-		return Err(KernelErrors::EINVAL);
-	}
-
+	let mm = current_mm().ok_or(KernelErrors::EINVAL)?;
+	mm.lock().vmas = vmas;
 	Ok(())
 }
 
@@ -565,4 +593,10 @@ pub fn get_proc_pml4_addr() -> Option<VirtAddr> {
 
 pub fn current_pid() -> ProcessId {
 	CURRENT_PID.load(core::sync::atomic::Ordering::Relaxed)
+}
+
+fn current_mm() -> Option<Arc<spin::Mutex<MmState>>> {
+	let pid = CURRENT_PID.load(core::sync::atomic::Ordering::Relaxed) as usize;
+	let pt = PROCESS_TABLE.lock();
+	Some(pt.get(pid)?.as_ref()?.mm.clone())
 }

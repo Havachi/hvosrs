@@ -39,6 +39,7 @@ const fn make_table() -> [SyscallFn; NR_SYSCALLS] {
 	t[SYS_DUP2] = |_, old_fd, new_fd, _,_,_,_,_| sys_dup2(old_fd, new_fd);
 	t[SYS_NANOSLEEP] = |_, ticks, _, _,_,_,_,_| sys_nanosleep(ticks);
 	t[SYS_GETPID] = |_,_,_,_,_,_,_,_|  sys_getpid();
+	t[SYS_CLONE] = |_,entry,user_rsp,tls,_,_,_,_|  sys_clone(entry, user_rsp, tls);
 	t[SYS_FORK] = |_,_,_,_,_,_,_,f| sys_fork(f);
 	t[SYS_EXECVE] = |_,path,argv,envp,_,_,_,f| sys_execve(path, argv, envp, f);
 	t[SYS_EXIT] = |_,code,_,_,_,_,_,_| sys_exit(code);
@@ -47,6 +48,8 @@ const fn make_table() -> [SyscallFn; NR_SYSCALLS] {
 	t[SYS_GETDENTS] = |_,fd,dirp,count,_,_,_,_| sys_getdents(fd, dirp, count);
 	t[SYS_CHDIR] = |_,path,_,_,_,_,_,_| sys_chdir(path);
 	t[SYS_MKDIR] = |_,path,_,_,_,_,_,_| sys_mkdir(path);
+	t[SYS_PRCTL] = |_,op, addr, _,_,_,_,_| sys_prctl(op, addr);
+	t[SYS_ARCH_PRCTL] = |_,op, addr, _,_,_,_,_| sys_arch_prctl(op, addr);
 	t[SYS_MOUNT] = |_, dev_name, dir_name, mtype, flags, data,_,_| sys_mount(dev_name, dir_name, mtype, flags, data);
 	t[SYS_CLOCK_GETTIME] = |_,which,dt,_,_,_,_,_| sys_clock_gettime(which, dt);
 	t[SYS_WAITID] = |_,idtype,id,infop,option,_,_,f| sys_waitid(idtype, id, infop, option, f);

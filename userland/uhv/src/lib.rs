@@ -13,6 +13,7 @@ pub mod time;
 pub mod graphics;
 pub mod ioctl;
 pub mod wm;
+pub mod tls;
 use core::time::Duration;
 
 pub use files::*;
@@ -177,6 +178,10 @@ unsafe extern "C" fn rust_start(argc: isize, argv: *const *const u8) -> ! {
 		// The kernel lays out [argc][argv...][NULL][envp...][NULL].
 		let envp = argv.add(argc.max(0) as usize + 1);
 		init_args(argc, argv, envp);
+		let tp = crate::tls::make_tls();
+		if tp != 0 {
+			arch_prctl(0x1002, tp);
+		}
 		let code = main(argc, argv, envp);
 		exit(code as u32);
 	}

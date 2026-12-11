@@ -1,6 +1,6 @@
 use core::str;
 use alloc::slice;
-use x86_64::{PhysAddr, VirtAddr, registers::control::Cr3, structures::paging::{Page, PageTableFlags, PhysFrame, Size4KiB}};
+use x86_64::{PhysAddr, VirtAddr, registers::{control::Cr3, model_specific::FsBase}, structures::paging::{Page, PageTableFlags, PhysFrame, Size4KiB}};
 use crate::{
 	arch::x86_64::{paging::{map_phys_page, switch_pml4}, syscall::SyscallFrame}, errno::KernelErrors::{self, EAGAIN}, interrupts::PIT_HZ, memory::{PAGE_SIZE, USER_HEAP_RANGE, mmap::{mmap_inner, munmap_inner}, pmm::PhysAllocator}, scheduler::{self, CURRENT_PID, PROCESS_TABLE, add_proc, alloc_fd, block_current, process::{self, MAX_FD_PER_PROCESS, find_zombie, fork_child_from, get_cwd, has_waitable_child, reap}, schedule, sleep_current, wake_by_blockedby, with_current_process}, syscalls::{
 		copy_user_args, copy_user_env, user_access::{copy_from_user_into, copy_to_user, copy_user_cstr},
@@ -26,6 +26,7 @@ pub const SYS_DUP: usize = 32;
 pub const SYS_DUP2: usize = 33;
 pub const SYS_NANOSLEEP: usize = 35;
 pub const SYS_GETPID: usize = 39;
+pub const SYS_CLONE: usize = 56;
 pub const SYS_FORK: usize = 57;
 pub const SYS_EXECVE: usize = 59;
 pub const SYS_EXIT: usize = 60;
@@ -34,6 +35,8 @@ pub const SYS_FTRUNCATE: usize = 77;
 pub const SYS_GETDENTS: usize = 78;
 pub const SYS_CHDIR: usize = 80;
 pub const SYS_MKDIR: usize = 83;
+pub const SYS_PRCTL: usize = 157;
+pub const SYS_ARCH_PRCTL: usize = 158;
 pub const SYS_MOUNT: usize = 165;
 pub const SYS_CLOCK_GETTIME: usize = 228;
 pub const SYS_WAITID: usize = 247;
@@ -65,10 +68,11 @@ pub fn sys_read(fd: i32, user_buf: u64, count: usize) -> i64 {
 			let Some(proc) = pt[pid as usize].as_mut() else {
 				return neg(KernelErrors::EINVAL);
 			};
-			if fd_idx >= proc.fd_table.len() {
+			let mm = proc.mm.lock();
+			if fd_idx >= mm.fd_table.len() {
 				return neg(KernelErrors::EBADF);
 			}
-			let Some(file) = proc.fd_table[fd_idx].as_ref() else {
+			let Some(file) = mm.fd_table[fd_idx].as_ref() else {
 				return neg(KernelErrors::EBADF);
 			};
 			file.clone()
@@ -131,10 +135,11 @@ pub fn sys_write(fd: i32, user_buf: u64, count: usize) -> i64 {
 			let Some(proc) = pt[pid as usize].as_mut() else {
 				return neg(KernelErrors::EINVAL);
 			};
-			if fd_idx >= proc.fd_table.len() {
+			let mm = proc.mm.lock();
+			if fd_idx >= mm.fd_table.len() {
 				return neg(KernelErrors::EBADF);
 			}
-			let Some(file) = proc.fd_table[fd_idx].as_ref() else {
+			let Some(file) = mm.fd_table[fd_idx].as_ref() else {
 				return neg(KernelErrors::EBADF);
 			};
 			file.clone()
@@ -194,8 +199,9 @@ pub fn sys_open(path_ptr: u64, flags: u64, mode: u64) -> i64 {
 	};
 
 	let ret = 	match with_current_process(|proc| {
-		let fd = alloc_fd(proc).ok_or(KernelErrors::EINVAL)?;
-		proc.fd_table[fd as usize] = Some(file);
+		let mut mm = proc.mm.lock();
+		let fd = alloc_fd(&mut mm).ok_or(KernelErrors::EINVAL)?;
+		mm.fd_table[fd as usize] = Some(file);
 		Ok(fd)
 	}) {
 		Some(Ok(fd)) => fd as i64,
@@ -207,14 +213,15 @@ pub fn sys_open(path_ptr: u64, flags: u64, mode: u64) -> i64 {
 
 pub fn sys_close(fd: i32) -> i64 {
 	match with_current_process(|proc| {
+		let mut mm = proc.mm.lock();
 		let fd = fd as usize;
-		if fd >= proc.fd_table.len() {
+		if fd >= mm.fd_table.len() {
 			return Err(KernelErrors::EBADF);
 		}
-		if proc.fd_table[fd].is_none() {
+		if mm.fd_table[fd].is_none() {
 			return Err(KernelErrors::EBADF);
 		}
-		let f = proc.fd_table[fd].take().ok_or(KernelErrors::EBADF)?;
+		let f = mm.fd_table[fd].take().ok_or(KernelErrors::EBADF)?;
 		Ok(f)
 	}) {
 		Some(Ok(f)) =>  {
@@ -272,7 +279,7 @@ pub fn sys_fstat(fd: u64, stat_buf: u64) -> i64 {
 		return neg(KernelErrors::ENFILE);
 	}
 	let file = match with_current_process(|p| {
-			p.fd_table[fd as usize].clone()
+			p.mm.lock().fd_table[fd as usize].clone()
 		}).unwrap_or_else(|| None) {
 		Some(f) => f,
 		None => {
@@ -316,11 +323,12 @@ pub fn sys_lseek(fd: i32, offset: i64, whence: i32) -> i64 {
 	let offset_u = offset as u64;
 
 	match with_current_process(|proc| {
+		let mut mm = proc.mm.lock();
 		let fd = fd as usize;
-		if fd >= proc.fd_table.len() {
+		if fd >= mm.fd_table.len() {
 			return Err(KernelErrors::EBADF);
 		}
-		let file = proc.fd_table[fd].as_mut().ok_or(KernelErrors::EBADF)?;
+		let file = mm.fd_table[fd].as_mut().ok_or(KernelErrors::EBADF)?;
 		vfs::seek(file, offset_u, origin)
 	}) {
 		Some(Ok(pos)) => pos as i64,
@@ -359,14 +367,16 @@ pub fn sys_ioctl(fd: i32, request: u64, args: u64, user_buf: u64, count: usize) 
 	let Some(proc) = pt[pid as usize].as_mut() else {
 		return neg(KernelErrors::EINVAL);
 	};
-	if fd_idx >= proc.fd_table.len() {
+	let mut mm = proc.mm.lock();
+	if fd_idx >= mm.fd_table.len() {
 		return neg(KernelErrors::EBADF);
 	}
-	let Some(file) = proc.fd_table[fd_idx].as_mut() else {
+	let Some(file) = mm.fd_table[fd_idx].as_mut() else {
 		return neg(KernelErrors::EBADF);
 	};
 
 	let ret = vfs::ioctl(file, request as u32, args as u32, &mut kbuf);
+	drop(mm);
 	drop(pt);
 	match ret {
 		Ok(()) => {
@@ -412,6 +422,49 @@ pub fn sys_mkdir(path_ptr: u64) -> i64 {
 	}
 }
 
+pub fn sys_prctl(op: u64, addr: u64) -> i64 {
+	-1
+}
+
+const ARCH_SET_GS: u64 = 0x1001;
+const ARCH_SET_FS: u64 = 0x1002;
+const ARCH_GET_FS: u64 = 0x1003;
+const ARCH_GET_GS: u64 = 0x1004;
+
+pub fn sys_arch_prctl(op: u64, addr: u64) -> i64 {
+	with_current_process(|proc| {
+		match op {
+			ARCH_SET_FS => {
+				proc.fs_base = addr;
+				FsBase::write(VirtAddr::new(addr));
+				0
+			}
+			ARCH_GET_FS => {
+				if addr != 0 { return neg(KernelErrors::EINVAL); }
+				return proc.fs_base as i64
+			}
+			_ => neg(KernelErrors::EINVAL)
+			
+		}
+	}).unwrap_or(neg(KernelErrors::EINVAL))
+}
+
+pub fn sys_clone(entry: u64, user_rsp: u64, tls: u64) -> i64 {
+	x86_64::instructions::interrupts::without_interrupts(|| {
+		let current_pid = CURRENT_PID.load(core::sync::atomic::Ordering::Relaxed);
+		let pt = PROCESS_TABLE.lock();
+		let parent = pt[current_pid as usize].as_ref().ok_or(KernelErrors::EAGAIN)?;
+		let child = process::clone_thread_from(parent, entry, user_rsp, tls)?;
+		let child_pid = child.pid;
+		if pt[child_pid as usize].is_some() {
+			return Err(KernelErrors::EAGAIN);
+		}
+		drop(pt);
+		add_proc(child_pid, child);
+		Ok(child_pid as i64)
+	}).unwrap_or_else(|e| neg(e))
+}
+
 pub fn sys_fork(frame: &mut SyscallFrame) -> i64 {
 	x86_64::instructions::interrupts::without_interrupts(|| {
 
@@ -438,6 +491,19 @@ pub fn sys_execve(path_ptr: u64, argv_ptr: u64, envp_ptr: u64, frame: &mut Sysca
 		let mut file = vfs::open(path, VfsFileOpenflags::O_RDONLY.bits(), 0o777)?;
 		let elf_buf =  vfs::read_file_all(&mut file)?;
 		let current_pid = CURRENT_PID.load(core::sync::atomic::Ordering::Relaxed) as usize;
+
+		{
+			let pt = PROCESS_TABLE.lock();
+			let proc = pt[current_pid].as_ref().ok_or(KernelErrors::EINVAL)?;
+			let cr3 = proc.cr3;
+			let pid = proc.pid;
+			let shared = pt.iter().flatten().any(|other| other.pid != pid && other.cr3 == cr3);
+			drop(pt);
+			if shared {
+				return Err(KernelErrors::EAGAIN);
+			}
+		}
+
 		let (entry, user_rsp) = {
 			let mut pt = PROCESS_TABLE.lock();
 			let proc = pt[current_pid].as_mut().ok_or(KernelErrors::EINVAL)?;
@@ -458,11 +524,12 @@ pub fn sys_exit(code: u64) -> ! {
 	x86_64::instructions::interrupts::without_interrupts(|| {
 		let mut pt = PROCESS_TABLE.lock();
 		let current_pid = CURRENT_PID.load(core::sync::atomic::Ordering::Acquire);
-		let proc = pt[current_pid as usize].as_mut().unwrap();
-		proc.state = process::ProcessState::Dead;
-		proc.exit_code = ((code & 0xFF) << 8) as u32;
-
-		let ppid = proc.ppid;
+		let mut ppid = 0;
+		if let Some(proc) = pt[current_pid as usize].as_mut() {
+			proc.state = process::ProcessState::Dead;
+			proc.exit_code = ((code & 0xFF) << 8) as u32;
+			ppid = proc.ppid;
+		}
 		drop(pt);
 		scheduler::wake_parent(ppid);
 		schedule();
@@ -501,11 +568,12 @@ pub fn sys_getpid() -> i64 {
 pub fn sys_brk(addr: u64) -> i64 {
 	if addr == 0 {
 		return with_current_process(|proc| {
-			proc.brk
+			proc.mm.lock().brk
 		}).unwrap() as i64;
 	} else if USER_HEAP_RANGE.contains(addr) {
 		with_current_process(|p| {
-			let current_brk = p.brk;
+			let mut mm = p.mm.lock();
+			let current_brk = mm.brk;
 			if addr <= current_brk {
 				return current_brk as i64;
 			}
@@ -561,8 +629,8 @@ pub fn sys_brk(addr: u64) -> i64 {
 				return neg(KernelErrors::ENOMEM);
 			}
 
-			p.brk = new_brk;
-			p.brk as i64
+			mm.brk = new_brk;
+			mm.brk as i64
 		}).unwrap_or_else(|| neg(KernelErrors::ENOMEM))
 	} else {
 		neg(KernelErrors::ENOMEM)
@@ -584,11 +652,12 @@ pub fn sys_pwrite64(fd: i32, user_buf: u64, count: usize, pos: u64) -> i64 {
 	sys_lseek(fd, pos as i64, 0);
 	match fd {
 		_ => match with_current_process(|proc| {
+			let mut mm = proc.mm.lock();
 			let fd = fd as usize;
-			if fd >= proc.fd_table.len() {
+			if fd >= mm.fd_table.len() {
 				return Err(KernelErrors::EBADF);
 			}
-			let file = proc.fd_table[fd].as_mut().ok_or(KernelErrors::EBADF)?;
+			let file = mm.fd_table[fd].as_mut().ok_or(KernelErrors::EBADF)?;
 			vfs::write(file, &buf)
 		}) {
 			Some(Ok(n)) => n as i64,
@@ -602,20 +671,21 @@ pub fn sys_pipe(fildes_ptr: u64) -> i64 {
 	let (r, w) = crate::fs::pipe::pair() ;
 	
 	let res = match with_current_process(|proc| {
+		let mut mm = proc.mm.lock();
 
-		let rfd = alloc_fd(proc).ok_or(KernelErrors::EMFILE)?;
-		proc.fd_table[rfd as usize] = Some(
+		let rfd = alloc_fd(&mut mm).ok_or(KernelErrors::EMFILE)?;
+		mm.fd_table[rfd as usize] = Some(
 			vfs::file::VfsFile::new(r, 0, VfsFileOpenflags::O_RDONLY)
 		);
 
-		let wfd = match alloc_fd(proc) {
+		let wfd = match alloc_fd(&mut mm) {
 			Some(fd) => fd,
 			None => {
-				proc.fd_table[rfd as usize] = None;
+				mm.fd_table[rfd as usize] = None;
 				return Err(KernelErrors::EMFILE);
 			}
 		};
-		proc.fd_table[wfd as usize] = Some(
+		mm.fd_table[wfd as usize] = Some(
 			vfs::file::VfsFile::new(w, 0, VfsFileOpenflags::O_WRONLY)
 		);
 		
@@ -635,8 +705,9 @@ pub fn sys_pipe(fildes_ptr: u64) -> i64 {
 		Err(er) => {
 
 			with_current_process(|proc| {
-				proc.fd_table[res[0] as usize] = None;
-				proc.fd_table[res[1] as usize] = None;
+				let mut mm = proc.mm.lock();
+				mm.fd_table[res[0] as usize] = None;
+				mm.fd_table[res[1] as usize] = None;
 			});
 			return er;
 		}
@@ -647,19 +718,20 @@ pub fn sys_pipe(fildes_ptr: u64) -> i64 {
 
 pub fn sys_dup(old_fd: u64) -> i64 {
 	with_current_process(|proc| {
+		let mut mm = proc.mm.lock();
 		let idx = usize::try_from(old_fd).map_err(|_| KernelErrors::EBADF)?;
-		if proc.fd_table.get(idx).and_then(|s| s.as_ref()).is_none() {
+		if mm.fd_table.get(idx).and_then(|s| s.as_ref()).is_none() {
 			return Err(KernelErrors::EBADF);
 		}
-		let new_fd = alloc_fd(proc).ok_or(KernelErrors::EMFILE)?;
+		let new_fd = alloc_fd(&mut mm).ok_or(KernelErrors::EMFILE)?;
 		let old_idx = usize::try_from(old_fd).map_err(|_| KernelErrors::EBADF)?;
 		let new_idx = usize::try_from(new_fd).map_err(|_| KernelErrors::EBADF)?;
-		if old_fd >= proc.fd_table.len() as u64 || new_idx >= proc.fd_table.len() {
+		if old_fd >= mm.fd_table.len() as u64 || new_idx >= mm.fd_table.len() {
 			return Err(KernelErrors::EBADF);
 		}
-		let mut file = proc.fd_table[old_idx].clone().ok_or(KernelErrors::EBADF)?;
+		let mut file = mm.fd_table[old_idx].clone().ok_or(KernelErrors::EBADF)?;
 		file.flags.remove(VfsFileOpenflags::O_CLOEXEC);
-		proc.fd_table[new_idx] = Some(file);
+		mm.fd_table[new_idx] = Some(file);
 		Ok(new_fd as i64)
 	})
 	.unwrap_or(Err(KernelErrors::EBADF))
@@ -668,9 +740,10 @@ pub fn sys_dup(old_fd: u64) -> i64 {
 
 pub fn sys_dup2(old_fd: u64, new_fd: u64) -> i64 {
 	with_current_process(|proc| {
+		let mut mm = proc.mm.lock();
 		if old_fd == new_fd {
 			let idx = usize::try_from(old_fd).map_err(|_| KernelErrors::EBADF)?;
-			if proc.fd_table.get(idx).and_then(|s| s.as_ref()).is_none() {
+			if mm.fd_table.get(idx).and_then(|s| s.as_ref()).is_none() {
 				return Err(KernelErrors::EBADF);
 			}
 			return Ok(new_fd as i64);
@@ -678,12 +751,12 @@ pub fn sys_dup2(old_fd: u64, new_fd: u64) -> i64 {
 
 		let old_idx = usize::try_from(old_fd).map_err(|_| KernelErrors::EBADF)?;
 		let new_idx = usize::try_from(new_fd).map_err(|_| KernelErrors::EBADF)?;
-		if old_fd >= proc.fd_table.len() as u64 || new_idx >= proc.fd_table.len() {
+		if old_fd >= mm.fd_table.len() as u64 || new_idx >= mm.fd_table.len() {
 			return Err(KernelErrors::EBADF);
 		}
-		let mut file = proc.fd_table[old_idx].clone().ok_or(KernelErrors::EBADF)?;
+		let mut file = mm.fd_table[old_idx].clone().ok_or(KernelErrors::EBADF)?;
 		file.flags.remove(VfsFileOpenflags::O_CLOEXEC);
-		proc.fd_table[new_idx] = Some(file);
+		mm.fd_table[new_idx] = Some(file);
 		Ok(new_fd as i64)
 	})
 	.unwrap_or(Err(KernelErrors::EBADF))
@@ -773,8 +846,9 @@ pub fn sys_truncate(path_ptr: u64, length: u64) -> i64 {
 
 pub fn sys_ftruncate(fd: u64, length: u64) -> i64 {
 	with_current_process(|proc| {
+		let mm = proc.mm.lock();
 		let idx = usize::try_from(fd).map_err(|_| KernelErrors::EBADF)?;
-		let file = proc.fd_table.get(idx).and_then(|slot| slot.as_ref()).ok_or(KernelErrors::EBADF)?;
+		let file = mm.fd_table.get(idx).and_then(|slot| slot.as_ref()).ok_or(KernelErrors::EBADF)?;
 		let acc = file.flags & VfsFileOpenflags::O_ACCMODE;
 		if acc != VfsFileOpenflags::O_WRONLY && acc != VfsFileOpenflags::O_RDWR {
 			return Err(KernelErrors::EBADF);
@@ -798,7 +872,8 @@ fn sys_getdents_inner(fd: u64, dirp: u64, count: u64) -> Result<i64, KernelError
 	}
 
 	with_current_process(|proc| {
-		let file = proc
+		let mut mm = proc.mm.lock();
+		let file = mm
 			.fd_table
 			.get_mut(fd as usize)
 			.and_then(|slot| slot.as_mut())
@@ -835,8 +910,9 @@ pub fn sys_openat(dfd: u64, path_ptr: u64, flags: u64, mode: u64) -> i64 {
 		};
 
 		match with_current_process(|proc| {
-			let fd = alloc_fd(proc).ok_or(KernelErrors::EINVAL)?;
-			proc.fd_table[fd as usize] = Some(file);
+			let mut mm = proc.mm.lock();
+			let fd = alloc_fd(&mut mm).ok_or(KernelErrors::EINVAL)?;
+			mm.fd_table[fd as usize] = Some(file);
 			Ok(fd)
 		}) {
 			Some(Ok(fd)) => fd as i64,

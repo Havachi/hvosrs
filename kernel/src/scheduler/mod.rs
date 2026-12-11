@@ -2,7 +2,7 @@ pub mod process;
 
 use core::{arch::naked_asm, sync::atomic::{AtomicBool, AtomicU8, AtomicU32, AtomicU64}};
 use spin::Mutex;
-use x86_64::{PhysAddr, VirtAddr, registers::control::{Cr3, Cr3Flags}, structures::paging::PhysFrame};
+use x86_64::{PhysAddr, VirtAddr, registers::{control::{Cr3, Cr3Flags}, model_specific::FsBase}, structures::paging::PhysFrame};
 use crate::{arch::x86_64::{asm::current_cr3, gdt::set_tss_rsp0}, drivers::display::FBDEV, klog, scheduler::process::{BlockedBy, NEXT_PID, Process, ProcessId, ProcessState}};
 
 
@@ -119,7 +119,7 @@ impl Scheduler {
 	/// `context_switch` treats `new_rsp == 0` as "resume on the stack we just saved".
 	const RSP_RESUME_SAVED: u64 = 0;
 
-	pub fn execute_switch(&mut self, mut old_rsp_ptr: *mut u64) -> (*mut u64, u64, u64) {
+	pub fn execute_switch(&mut self, mut old_rsp_ptr: *mut u64) -> (*mut u64, u64, u64, u64) {
 		use core::sync::atomic::Ordering;
 		x86_64::instructions::interrupts::disable();
 		let current_pid = CURRENT_PID.load(Ordering::Acquire);
@@ -148,6 +148,7 @@ impl Scheduler {
 					pid_to_push = current_proc.pid;
 				}
 				old_rsp_ptr = &mut current_proc.krsp as *mut u64;
+				current_proc.fs_base = FsBase::read().as_u64();
 			}
 			drop(pt);
 			if let Some(prio) = target_prio {
@@ -187,7 +188,7 @@ impl Scheduler {
 				CURRENT_PRIO.store(next_proc.priority as u8, Ordering::Relaxed);
 				set_tss_rsp0(VirtAddr::new(next_proc.kstack_top));
 				CURRENT_KSTACK_TOP.store(next_proc.kstack_top, core::sync::atomic::Ordering::Release);
-				return (old_rsp_ptr, new_rsp, new_cr3);
+				return (old_rsp_ptr, new_rsp, new_cr3, next_proc.fs_base);
 			}
 		}
 		//switch to idle task here
@@ -197,12 +198,13 @@ impl Scheduler {
 		idle_proc.state = ProcessState::Running;
 		let new_rsp = idle_proc.krsp;
 		let new_cr3 = idle_proc.cr3;
+		let new_fsbase = idle_proc.fs_base;
 		CURRENT_TICKS.store(idle_proc.ticks, Ordering::Relaxed);
 		CURRENT_PRIO.store(idle_proc.priority as u8, Ordering::Relaxed);
 		set_tss_rsp0(VirtAddr::new(idle_proc.kstack_top));
 		CURRENT_KSTACK_TOP.store(idle_proc.kstack_top, core::sync::atomic::Ordering::Release);
 		drop(pt);
-		(old_rsp_ptr, new_rsp, new_cr3)
+		(old_rsp_ptr, new_rsp, new_cr3, new_fsbase)
 	}
 
 }
@@ -229,7 +231,7 @@ pub fn schedule() {
 		return;
 	}
 
-	let (final_old_rsp, new_rsp, new_cr3) = sched.execute_switch(old_rsp_ptr);
+	let (final_old_rsp, new_rsp, new_cr3, fsbase) = sched.execute_switch(old_rsp_ptr);
 	drop(sched);
 	let active_cr3 = current_cr3();
 	if active_cr3 != new_cr3 {
@@ -240,6 +242,7 @@ pub fn schedule() {
 			);
 		}
 	}
+	FsBase::write(VirtAddr::new(fsbase));
 	unsafe {
 		context_switch(final_old_rsp, new_rsp, new_cr3);
 	}
@@ -527,10 +530,10 @@ where
 	Some(f(proc))
 }
 
-pub fn alloc_fd(proc: &mut Process) -> Option<i32> {
+pub fn alloc_fd(mm: &mut process::MmState) -> Option<i32> {
 	use crate::scheduler::process::MAX_FD_PER_PROCESS;
 	for fd in 3..MAX_FD_PER_PROCESS {
-		if proc.fd_table[fd].is_none() {
+		if mm.fd_table[fd].is_none() {
 			return Some(fd as i32);
 		}
 	}

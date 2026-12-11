@@ -57,6 +57,15 @@ pub fn getpid() -> u32 {
 	unsafe { syscall0(SYS_GETPID) as u32 } 
 }
 
+pub fn clone(entry: u64, stack: u64, tls: u64) -> i64 {
+	unsafe { syscall3(SYS_CLONE, entry, stack, tls)}
+}
+
+pub fn clone_with_tls(entry: u64, stack: u64) -> i64 {
+	let tp = unsafe { crate::tls::make_tls() };
+	clone(entry, stack, tp)
+}
+
 pub fn fork() -> i64 {
 	unsafe { syscall0(SYS_FORK )}
 }
@@ -110,6 +119,10 @@ pub fn stat(path: &str, statbuf: &mut [u8]) -> i64 {
 
 pub fn fstat(fd: i64, statbuf: &mut [u8]) -> i64 {
 	unsafe { syscall2(SYS_FSTAT, fd as u64, statbuf.as_mut_ptr() as u64) }
+}
+
+pub fn arch_prctl(op: u64, addr: u64) -> i64 {
+	unsafe { syscall2(SYS_ARCH_PRCTL, op, addr) }
 }
 
 pub fn mount(device_path: &str, mount_path: &str) -> i64 {

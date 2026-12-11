@@ -288,7 +288,10 @@ impl Builder {
 			.arg("build")
 			.arg("--release")
 			.arg("--target")
-			.arg("x86_64-unknown-none")
+			.arg("userland/x86_64-hvos.json")
+			.arg("-Zjson-target-spec")
+			.arg("-Zbuild-std=core,alloc,compiler_builtins")
+			.arg("-Zbuild-std-features=compiler-builtins-mem")
 			.arg("--target-dir")
 			.arg(root.join("target/userland"));
 		for package in packages {
@@ -311,7 +314,7 @@ impl Builder {
 		let bin_dir = initrd.join("bin");
 		std::fs::create_dir_all(&bin_dir).map_err(|_| BuildError::CreateDirectoryFailed)?;
 
-		let release_dir = root.join("target/userland/x86_64-unknown-none/release");
+		let release_dir = root.join("target/userland/x86_64-hvos/release");
 		let mut archive_paths = Vec::new();
 		for (_, binary) in &bins {
 			let src_path = release_dir.join(binary);

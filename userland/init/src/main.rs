@@ -4,7 +4,7 @@ use uhv::{ioctl::WM_IOCTL_IS_READY, *};
 
 #[unsafe(no_mangle)]
 extern "Rust" fn main(_: isize, _: *const *const u8) -> i32 {
-
+	println!("running init");
 	let wm_pid = fork();
 	if wm_pid == 0 {
 		let r = execve(b"/bin/hvwm\0", core::ptr::null(), core::ptr::null());
@@ -17,7 +17,6 @@ extern "Rust" fn main(_: isize, _: *const *const u8) -> i32 {
 		println!("init: fork for /bin/hvwm failed: {}\n", errno_to_str(wm_pid));
 	}
 	if wm_pid > 0 { wait_for_wm_ready(); }
-
 
 	let term_pid = fork();
 	if term_pid == 0 {
@@ -33,38 +32,6 @@ extern "Rust" fn main(_: isize, _: *const *const u8) -> i32 {
 	if term_pid > 0 {
 		let _ = waitid(0, 0, 0, 0);
 	}
-
-	/*
-	let wmtest_pid = fork();
-	if wmtest_pid == 0 {
-		let path = b"/bin/wmtest\0";
-		let r = execve(path, core::ptr::null(), core::ptr::null());
-		if r < 0 {
-			println!("init: execve(/bin/wmtest) failed: {}\n", errno_to_str(r));
-			exit(1);
-		}
-	}
-	if wmtest_pid < 0 {
-		println!("init: fork for /bin/wmtest failed: {}\n", errno_to_str(wmtest_pid));
-	}
-
-	let sh_pid = fork();
-	if sh_pid == 0 {
-		let path = b"/bin/shell\0";
-		let r = execve(path, core::ptr::null(), core::ptr::null());
-		if r < 0 {
-			println!("init: execve(/bin/shell) failed: {}\n", errno_to_str(r));
-			exit(1);
-		}
-	}
-	if sh_pid < 0 {
-		println!("init: fork for /bin/shell failed: {}\n", errno_to_str(sh_pid));
-	}
-
-	if sh_pid > 0 {
-		let _ = waitid(0, 0, 0, 0);
-	}
- */
 	loop {
 		unsafe { core::arch::asm!("pause", options(nomem, nostack)) };
 	}
