@@ -31,3 +31,4 @@ pub const SYS_MOUNT: u64 = 165;
 pub const SYS_CLOCK_GETTIME: u64 = 228;
 pub const SYS_WAITID: u64 = 247;
 pub const SYS_OPENAT: u64 = 257;
+pub const SYS_CLONE3: u64 = 435;

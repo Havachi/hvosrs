@@ -3,11 +3,12 @@
 pub mod canvas;
 pub mod wm;
 pub mod fb;
+pub mod window;
 
 extern crate alloc;
 use uhv::{display::{FbFixScreenInfo, FbVarScreenInfo}, ioctl::{WM_IOCTL_CLAIM_OWNER, WM_IOCTL_POP_REQUEST, WM_IOCTL_PUSH_EVENT}, protocol::{WmEvent, WmRequest}, *};
 
-use crate::{canvas::Canvas, fb::Framebuffer, wm::WindowManager};
+use crate::{canvas::Canvas, fb::Framebuffer, window::ManagedWindow, wm::WindowManager};
 
 
 pub fn init_framebuffer() -> Result<Framebuffer, i64>{
@@ -75,7 +76,6 @@ extern "Rust" fn main(_: isize, _: *const *const u8) -> i32 {
 	wm.under_y = wm.cursor_y();
 	wm.draw_cursor(&mut canvas);
 	fb.present(canvas.as_slice());
-
 	loop {
 		let frame_start = mono_ms();
 		loop {

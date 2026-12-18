@@ -344,7 +344,6 @@ impl Inode for DevInode {
 			}
 			_ => (S_IFREG | 0o644, 0),
 		};
-		klog!("{} -> {}", self.id, mode);
 		let size = self.len() as i64;
 		Ok(Stat {
 			st_ino: self.id(),

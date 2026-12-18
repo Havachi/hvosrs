@@ -321,6 +321,7 @@ impl VfsFilesystem for RamFs {
 		root.clone().mkdir("opt", 0o700)?;
 		root.clone().mkdir("root", 0o700)?;
 		root.clone().mkdir("run", 0o700)?;
+		root.clone().mkdir("share", 0o700)?;
 		root.clone().mkdir("srv", 0o700)?;
 		root.clone().mkdir("sys", 0o700)?;
 		root.clone().mkdir("tmp", 0o700)?;

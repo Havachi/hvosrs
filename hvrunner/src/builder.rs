@@ -288,7 +288,7 @@ impl Builder {
 			.arg("build")
 			.arg("--release")
 			.arg("--target")
-			.arg("userland/x86_64-hvos.json")
+			.arg("userland/x86_64-unknown-hvos.json")
 			.arg("-Zjson-target-spec")
 			.arg("-Zbuild-std=core,alloc,compiler_builtins")
 			.arg("-Zbuild-std-features=compiler-builtins-mem")
@@ -306,7 +306,55 @@ impl Builder {
 		}
 		Ok(())
 	}
+	fn copy_media_files(
+		src_root: &std::path::Path,
+		dst_root: &std::path::Path,
+		rel_dir: &std::path::Path,
+		archive_paths: &mut Vec<String>,
+	) -> Result<(), BuildError> {
+		let current_src = src_root.join(rel_dir);
+		let current_dst = dst_root.join(rel_dir);
+		std::fs::create_dir_all(&current_dst).map_err(|_| BuildError::CreateDirectoryFailed)?;
 
+		let entries = std::fs::read_dir(&current_src).map_err(|e| {
+			eprintln!("{}: {:#?}", e, current_src);
+			BuildError::CopyKernelBinaryFailed
+		})?;
+
+		for entry in entries {
+			let entry = entry.map_err(|e| {
+				eprintln!("{}: {:#?}", e, current_src);
+				BuildError::CopyKernelBinaryFailed
+			})?;
+			let file_type = entry.file_type().map_err(|e| {
+				eprintln!("{}: {:#?}", e, entry.path());
+				BuildError::CopyKernelBinaryFailed
+			})?;
+			let rel_path = rel_dir.join(entry.file_name());
+
+			if file_type.is_dir() {
+				Self::copy_media_files(src_root, dst_root, &rel_path, archive_paths)?;
+			} else if file_type.is_file() {
+				let src_path = src_root.join(&rel_path);
+				let dst_path = dst_root.join(&rel_path);
+				std::fs::copy(&src_path, &dst_path).map_err(|e| {
+					eprintln!("{}: {:#?}", e, src_path);
+					BuildError::CopyKernelBinaryFailed
+				})?;
+
+				// `cpio` runs with `.current_dir(&initrd)`, so paths must be relative to `initrd`
+				// and use forward slashes even on non-Unix hosts.
+				let archive_rel = rel_path
+					.components()
+					.map(|c| c.as_os_str().to_string_lossy())
+					.collect::<Vec<_>>()
+					.join("/");
+				archive_paths.push(format!("share/{archive_rel}"));
+			}
+		}
+
+		Ok(())
+	}
 	fn copy_userland_programs(&mut self) -> Result<(), BuildError> {
 		let bins = self.userland_bins()?;
 		let root = self.workspace_root()?;
@@ -314,7 +362,7 @@ impl Builder {
 		let bin_dir = initrd.join("bin");
 		std::fs::create_dir_all(&bin_dir).map_err(|_| BuildError::CreateDirectoryFailed)?;
 
-		let release_dir = root.join("target/userland/x86_64-hvos/release");
+		let release_dir = root.join("target/userland/x86_64-unknown-hvos/release");
 		let mut archive_paths = Vec::new();
 		for (_, binary) in &bins {
 			let src_path = release_dir.join(binary);
@@ -324,6 +372,18 @@ impl Builder {
 				BuildError::CopyKernelBinaryFailed
 			})?;
 			archive_paths.push(format!("bin/{binary}"));
+		}
+
+		let src_medias = root.join("media");
+		let dst_medias = initrd.join("share");
+		std::fs::create_dir_all(&dst_medias).map_err(|_| BuildError::CreateDirectoryFailed)?;
+		if src_medias.exists() {
+			Self::copy_media_files(
+				&src_medias,
+				&dst_medias,
+				std::path::Path::new(""),
+				&mut archive_paths,
+			)?;
 		}
 
 		let target_cpio = File::create(root.join("target/iso_root/initrd"))?;

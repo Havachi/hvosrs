@@ -14,6 +14,7 @@ pub mod graphics;
 pub mod ioctl;
 pub mod wm;
 pub mod tls;
+pub mod thread;
 use core::time::Duration;
 
 pub use files::*;
@@ -25,6 +26,7 @@ use crate::{args::init_args, time::{DateTime, UnixTime}};
 
 extern crate alloc;
 pub const SEEK_SET: i32 = 0;
+pub const SEEK_END: i32 = 2;
 
 
 pub fn print(str: &str) {
@@ -178,7 +180,7 @@ unsafe extern "C" fn rust_start(argc: isize, argv: *const *const u8) -> ! {
 		// The kernel lays out [argc][argv...][NULL][envp...][NULL].
 		let envp = argv.add(argc.max(0) as usize + 1);
 		init_args(argc, argv, envp);
-		let tp = crate::tls::make_tls();
+		let (tp, _) = crate::tls::make_tls();
 		if tp != 0 {
 			arch_prctl(0x1002, tp);
 		}

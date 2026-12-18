@@ -14,6 +14,7 @@ members = [
 	"userland/hvclock",
 	"userland/htext",
 	"userland/threadtest",
+	"userland/hvdesk",
 ]
 
 default-run = "hvrunner"

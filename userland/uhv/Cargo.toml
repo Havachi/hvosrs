@@ -10,3 +10,5 @@ name = "uhv"
 talc = "5.1.1"
 spin = "0.12.3"
 bitflags = "2.13.2"
+
+miniz_oxide = { version = "0.8.9", default-features = false }

@@ -1,7 +1,8 @@
 use alloc::{string::String, vec, vec::Vec};
-use uhv::{graphics::{Color, Line, Rect}, protocol::{WmEvent, WmRequest}};
+use once_cell::race::OnceBox;
+use uhv::{graphics::{Color, Line, Rect, image::{Image, load_image}}, protocol::{Layer, SurfaceType, WmEvent, WmRequest}};
 
-use crate::canvas::Canvas;
+use crate::{canvas::Canvas, window::ManagedWindow};
 
 const TITLE_BAR_H: i32 = 16;
 const TITLE_PAD_X: i32 = 4;
@@ -9,27 +10,13 @@ pub type ClientId = u32;
 
 const DEFAULT_BACKGROUND_COLOR: u32 = 0x696969;
 
-pub struct ManagedWindow {
-	pub id: u32,
-	pub owner: ClientId,
-	pub x: i32,
-	pub y: i32,
-	pub w: i32,
-	pub h: i32,
-	pub title: String,
-	pub color: u32,
-	pub ops: Vec<DrawOp>,
-	pub front: Vec<DrawOp>,
-	pub dirty: bool,
-	pub close_btn: Rect,
-	pub pixels: Vec<u32>
-}
-
+static CLOSE_ICON: OnceBox<Image> = OnceBox::new();
 
 pub enum DrawOp {
 	FillRect { x: i32, y: i32, w: i32, h: i32, color: u32 },
 	DrawText { x: i32, y: i32, text:[u8;128], color: u32, scale: u32 },
 	DrawLine { x0: i32, y0: i32, x1: i32, y1: i32, w:u32, color: u32 },
+	Blit { x: i32, y: i32, w: u32, pixels: [u32; 32] }
 }
 
 
@@ -63,7 +50,16 @@ pub const CURSOR_W: usize = 13;
 pub const CURSOR_H: usize = 23;
 
 impl WindowManager {
+
 	pub fn new(screen_w: i32, screen_h: i32) -> Self {
+		let _ = CLOSE_ICON.get_or_init(|| {
+			alloc::boxed::Box::new(
+				load_image("/share/close.png")
+					.and_then(Image::decoded)
+					.unwrap_or_else(|_| Image::empty()),
+			)
+		});
+
 		Self {
 			windows: Vec::new(),
 			next_window_id: 1,
@@ -93,30 +89,82 @@ impl WindowManager {
 		F: FnMut(ClientId, WmEvent),
 	{
 		match req {
-			WmRequest::CreateWindow { x, y, w, h, title } => {
+			WmRequest::CreateWindow { x, y, w, h, title, layer , surface_type} => {
 				let title = decode_fixed_str(&title);
 				let id = self.next_window_id;
 				self.next_window_id += 1;
-				let cw = w as usize;
-				let ch = (h - TITLE_BAR_H) as usize;
-				let win = ManagedWindow {
-					id,
-					owner: client,
-					x,y,
-					w: w.max(50),
-					h: h.max(TITLE_BAR_H + 10),
-					title,
-					color: 0x696969,
-					ops: Vec::new(),
-					front: Vec::new(),
-					dirty: true,
-					close_btn: Rect::new((x + w.max(50)) - 15, (y + TITLE_BAR_H) - 15, 14, 14),
-					pixels: vec![DEFAULT_BACKGROUND_COLOR; cw * ch],
+
+
+
+				let win = if surface_type == SurfaceType::Normal {
+					let cw = w as usize;
+					let ch = (h - TITLE_BAR_H) as usize;
+					ManagedWindow {
+						id,
+						owner: client,
+						x,y,
+						w: w.max(50),
+						h: h.max(TITLE_BAR_H + 10),
+						title,
+						color: 0x696969,
+						ops: Vec::new(),
+						front: Vec::new(),
+						dirty: true,
+						close_btn: Rect::new((x + w.max(50)) - 18, (y + TITLE_BAR_H) - 18, 16, 16),
+						pixels: vec![0x696969; cw * ch],
+						has_frame: true,
+						has_titlebar: true,
+						surface_type: surface_type,
+						layer: layer,
+					}
+				} else if surface_type == SurfaceType::Desktop || surface_type == SurfaceType::Panel {
+					ManagedWindow {
+						id,
+						owner: client,
+						x,y,
+						w: w,
+						h: h,
+						title,
+						color: 0x0a0a0a,
+						ops: Vec::new(),
+						front: Vec::new(),
+						dirty: true,
+						close_btn: Rect::new(0,0,0,0),
+						pixels: vec![0x0a0a0a; (w * h) as usize],
+						has_frame: false,
+						has_titlebar: false,
+						surface_type: surface_type,
+						layer: layer,
+					}
+				} else {
+					ManagedWindow {
+						id,
+						owner: client,
+						x,y,
+						w: w,
+						h: h,
+						title,
+						color: 0x0a0a0a,
+						ops: Vec::new(),
+						front: Vec::new(),
+						dirty: true,
+						close_btn: Rect::new(0,0,0,0),
+						pixels: vec![0x0a0a0a; (w * h) as usize],
+						has_frame: false,
+						has_titlebar: false,
+						surface_type: surface_type,
+						layer: layer,
+					}
 				};
 
-				self.windows.push(win);
-				self.focus(id, client, &mut reply);
-				reply(client, WmEvent::WindowCreated { id })
+				if layer == Layer::Desktop {
+					self.windows.insert(0, win);
+					reply(client, WmEvent::WindowCreated { id })
+				} else {
+					self.windows.push(win);
+					self.focus(id, client, &mut reply);
+					reply(client, WmEvent::WindowCreated { id })
+				}
 			}
 			WmRequest::DestroyWindow { id } => {
 				if self.owner_of(id) == Some(client) {
@@ -160,6 +208,14 @@ impl WindowManager {
 					}
 				}
 			}
+			WmRequest::Blit { id, x, y, w, pixels } => {
+				if let Some(win) = self.window_mut(id) {
+					if win.owner == client {
+						win.ops.push(DrawOp::Blit { x, y, w, pixels });
+						win.dirty = true;
+					}
+				}
+			}
 		}
 	}
 
@@ -175,23 +231,26 @@ impl WindowManager {
 		let pressed_edge = left && !self.prev_left;
 		let released_edge = !left && self.prev_left;
 
+
 		if pressed_edge {
 			if let Some(idx) = self.hit_test(cx, cy) {
-				let win_id = self.windows[idx].id;
-				let owner = self.windows[idx].owner;
-				let win = self.windows.remove(idx);
-				self.windows.push(win);
-				self.focus(win_id, owner, &mut reply);
-				if self.on_close_btn(win_id, cx, cy) {
-					reply(owner, WmEvent::CloseRequested { id: win_id });
-				}
-				if self.in_title_bar(win_id, cx, cy) {
-					let win = self.window_ref(win_id).unwrap();
-					self.drag = Some(DragState {
-						window_id: win_id,
-						grab_dx: cx - win.x,
-						grab_dy: cy - win.y,
-					});
+				if self.windows[idx].surface_type == SurfaceType::Normal {
+					let win_id = self.windows[idx].id;
+					let owner = self.windows[idx].owner;
+					let win = self.windows.remove(idx);
+					self.windows.push(win);
+					self.focus(win_id, owner, &mut reply);
+					if self.on_close_btn(win_id, cx, cy) {
+						reply(owner, WmEvent::CloseRequested { id: win_id });
+					}
+					if self.in_title_bar(win_id, cx, cy) {
+						let win = self.window_ref(win_id).unwrap();
+						self.drag = Some(DragState {
+							window_id: win_id,
+							grab_dx: cx - win.x,
+							grab_dy: cy - win.y,
+						});
+					}
 				}
 			} else {
 				if let Some(old) = self.focused.take() {
@@ -212,7 +271,8 @@ impl WindowManager {
 			let id = d.window_id;
 			let w = self.window_ref(id).map(|w| w.w).unwrap_or(0);
 			let new_x = dx.clamp(-w / 2, self.screen_w - w / 2);
-			let new_y = dy.clamp(0, self.screen_h - TITLE_BAR_H);
+			let max_y = (self.screen_h - self.bottom_reserved() - TITLE_BAR_H).max(0);
+			let new_y = dy.clamp(0, max_y);
 			let moved = if let Some(win) = self.window_mut(id) {
 				let old = (win.x, win.y, win.w, win.h);
 				win.x = new_x;
@@ -241,7 +301,7 @@ impl WindowManager {
 					self.last_move = Some((cx, cy));
 				}
 				if left != self.prev_left {
-					reply(owner, WmEvent::MouseButton { button: 0, pressed: left, x: local_x, y: local_y });
+					reply(owner, WmEvent::MouseButton { id, button: 0, pressed: left, x: local_x, y: local_y });
 				}
 			}
 		}
@@ -254,17 +314,36 @@ impl WindowManager {
 	}
 
 	pub fn compose(&mut self, canvas: &mut Canvas) {
-		canvas.clear(0x000000);
-		for win in &mut self.windows {
-			Self::draw_window(canvas, win);
+		let mut ordered: Vec<&mut ManagedWindow> = self.windows.iter_mut().collect();
+		ordered.sort_unstable_by_key(|w| (w.layer, w.id));
+
+		for win in ordered {
+			Self::draw_window(canvas, win, None);
 		}
 	}
 
-	fn draw_window(canvas: &mut Canvas, win: &mut ManagedWindow) {
-		let ch = (win.h - TITLE_BAR_H).max(0) as usize;
-		canvas.blit(win.x, win.y + TITLE_BAR_H, &win.pixels, win.w.max(0) as usize, ch);
+	fn draw_window(canvas: &mut Canvas, win: &mut ManagedWindow, clip: Option<(i32, i32, i32, i32)>) {
+		if win.surface_type == SurfaceType::Normal {
+			let ch = (win.h - TITLE_BAR_H).max(0) as usize;
+			canvas.blit(win.x, win.y + TITLE_BAR_H, &win.pixels, win.w.max(0) as usize, ch);
+			Self::draw_title_bar(canvas, win);
+			Self::draw_frame(canvas, win);
+		} else if let Some((cx,cy,cw,ch)) = clip {
+			canvas.blit_clipped(
+				win.x, win.y, &win.pixels,
+				win.w.max(0) as usize, win.h.max(0) as usize,
+				cx,cy,cw,ch,
+			);
+		} else {
+			canvas.blit(win.x, win.y, &win.pixels, win.w.max(0) as usize, win.h.max(0) as usize);
+		}
+		win.dirty = false;
+	}
+
+	fn draw_title_bar(canvas: &mut Canvas, win: &mut ManagedWindow) {
 		let tb = lighten(win.color, 5);
 		canvas.fill_rect(win.x, win.y, win.w, TITLE_BAR_H, tb);
+		//Window title
 		canvas.draw_str(
 			&win.title,
 			win.x + TITLE_PAD_X,
@@ -274,12 +353,34 @@ impl WindowManager {
 		);
 		//Draw the title bar buttons
 		//close btn
-		win.close_btn.set_pos((win.x + win.w) - 15, (win.y + TITLE_BAR_H) - 15);
+		win.close_btn.set_pos((win.x + win.w) - win.close_btn.w(), (win.y + TITLE_BAR_H) - win.close_btn.h());
 		canvas.fill_rect(win.close_btn.x(), win.close_btn.y(), win.close_btn.w(), win.close_btn.h(), Color::red().as_u32());
-		canvas.draw_line(&Line::new(win.close_btn.x()+5, win.close_btn.y()+5, (win.close_btn.x() + win.close_btn.w())-5, (win.close_btn.y()+win.close_btn.h())-5));
-		canvas.draw_line(&Line::new((win.close_btn.x() + win.close_btn.w())-5, win.close_btn.y()+5, win.close_btn.x()+5, (win.close_btn.y()+win.close_btn.h())-5));
+		if let Some(icon) = CLOSE_ICON.get() {
+			canvas.draw_image((win.x + win.w) - win.close_btn.w(), (win.y + TITLE_BAR_H) - win.close_btn.h(), icon);
+		}
+	}
 
-		win.dirty = false;
+	fn draw_frame(canvas: &mut Canvas, win: &mut ManagedWindow) {
+		//top
+		canvas.draw_line(
+			&Line::new(win.x, win.y, win.x + win.w-1, win.y)
+			.with_color(Color::from_u32(DEFAULT_BACKGROUND_COLOR).invert())
+		);
+		//left
+		canvas.draw_line(
+			&Line::new(win.x, win.y, win.x, win.y + win.h-1)
+			.with_color(Color::from_u32(DEFAULT_BACKGROUND_COLOR).invert())
+		);
+		//right
+		canvas.draw_line(
+			&Line::new(win.x+win.w-1, win.y, win.x+win.w-1, win.y + win.h-1)
+			.with_color(Color::from_u32(DEFAULT_BACKGROUND_COLOR).invert())
+		);
+		//bottom
+		canvas.draw_line(
+			&Line::new(win.x, win.y+win.h-1, win.x+win.w-1, win.y + win.h-1)
+			.with_color(Color::from_u32(DEFAULT_BACKGROUND_COLOR).invert())
+		);
 	}
 
 	pub fn draw_cursor(&self, canvas: &mut Canvas) {
@@ -296,7 +397,6 @@ impl WindowManager {
 		];
 
 		for i in 0..points.len(){
-			
 			let startx = points[i].0;
 			let starty = points[i].1;
 			let endx = points[(i+1) % points.len()].0;
@@ -335,6 +435,7 @@ impl WindowManager {
 	fn window_mut(&mut self, id: u32) -> Option<&mut ManagedWindow> {
 		self.windows.iter_mut().find(|w| w.id == id)
 	}
+	
 	pub fn owner_of(&self, id: u32) -> Option<ClientId> {
 		self.window_ref(id).map(|w| w.owner)
 	}
@@ -367,14 +468,26 @@ impl WindowManager {
 		self.focused = Some(id);
 		reply(owner, WmEvent::FocusGained { id });
 	}
+	
 	fn hit_test(&self, x: i32, y: i32) -> Option<usize> {
-        for (i, w) in self.windows.iter().enumerate().rev() {
-            if x >= w.x && x < w.x + w.w && y >= w.y && y < w.y + w.h {
-                return Some(i);
+		let mut best: Option<(usize, Layer, u32)> = None;
+	
+        for (i, w) in self.windows.iter().enumerate() {
+            if x < w.x || x >= w.x + w.w || y < w.y || y >= w.y + w.h {
+                continue;
             }
+			let key = (w.layer, w.id);
+			let take = match best {
+				None => true,
+				Some((_, layer, id)) => key > (layer, id),
+			};
+			if take {
+				best = Some((i, w.layer, w.id));
+			}
         }
-        None
-    }
+		best.map(|(i,_,_)| i)
+	}
+	
 	fn in_title_bar(&self, id:u32, x:i32, y: i32) -> bool {
 		match self.window_ref(id) {
 			Some(w) => y >= w.y && y < w.y + TITLE_BAR_H && x >= w.x && x < w.x + w.w,
@@ -420,7 +533,11 @@ impl WindowManager {
 
 		let mut extra = [(0i32,0,0,0); 16];
 		let mut n = 0;
-		for win in &self.windows {
+
+		let mut ordered_ref: Vec<&ManagedWindow> = self.windows.iter().collect();
+		ordered_ref.sort_unstable_by_key(|w| (w.layer, w.id));
+
+		for win in ordered_ref {
 			if win.dirty && n < extra.len() {
 				extra[n] = (win.x, win.y, win.w, win.h);
 				n += 1;
@@ -436,21 +553,19 @@ impl WindowManager {
 		let dh = self.damage_h;
 		self.damage_w = 0;
 		self.damage_h = 0;
-		canvas.fill_rect(dx, dy, dw, dh, 0x000000);
 
 		let mut x = dx;
 		let mut y = dy;
 		let mut right = dx + dw;
 		let mut bottom = dy + dh;
-		for win in &mut self.windows {
+
+		let mut ordered: Vec<&mut ManagedWindow> = self.windows.iter_mut().collect();
+		ordered.sort_unstable_by_key(|w| (w.layer, w.id));
+		for win in ordered {
 			if !rect_overlap(win.x, win.y, win.w, win.h, dx, dy, dw, dh) {
 				continue;
 			}
-			x = x.min(win.x);
-			y = y.min(win.y);
-			right = right.max(win.x + win.w);
-			bottom = bottom.max(win.y + win.h);
-			Self::draw_window(canvas, win);
+			Self::draw_window(canvas, win, Some((dx, dy, dw, dh)));
 		}
 		self.place_cursor(canvas);
 
@@ -463,9 +578,11 @@ impl WindowManager {
 
 		(x,y,right-x, bottom-y)
 	}
+
 	fn paint_front(win: &mut ManagedWindow) {
 		let cw = win.w.max(0) as usize;
-		let ch = (win.h - TITLE_BAR_H).max(0) as usize;
+		let tb_h = if win.surface_type == SurfaceType::Normal { TITLE_BAR_H} else {0};
+		let ch = (win.h - tb_h).max(0) as usize;
 		let pixels = core::mem::take(&mut win.pixels);
 		let mut client = Canvas::from_buf(cw, ch, pixels);
 		for op in win.ops.drain(..) {
@@ -477,12 +594,31 @@ impl WindowManager {
 					draw_text_op(&mut client, 0, 0, &op);
 				},
 				DrawOp::DrawLine { .. } => {
-					draw_line_op(&mut client, 0, -TITLE_BAR_H, &op);
+					draw_line_op(&mut client, 0, -tb_h, &op);
+				},
+				DrawOp::Blit { x, y, w, pixels } => {
+					for i in 0..*w {
+						client.put(*x + i as i32, *y, pixels[i as usize]);
+					}
 				}
 			}
 		}
 		win.pixels = client.into_buf();
 	}
+
+	pub fn push_window(&mut self, win: ManagedWindow) {
+		self.windows.push(win);
+	}
+
+	fn bottom_reserved(&self) -> i32 {
+		self.windows.iter()
+			.filter(|w| w.surface_type == SurfaceType::Panel)
+			.filter(|w| w.y < self.screen_h && w.y + w.h >= self.screen_h)
+			.map(|w| self.screen_h - w.y)
+			.max()
+			.unwrap_or(0)
+	}
+
 }
 
 fn decode_fixed_str(bytes: &[u8]) -> String {

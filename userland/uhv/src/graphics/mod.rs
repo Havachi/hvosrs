@@ -1,4 +1,5 @@
 mod font8x8;
+pub mod image;
 pub use font8x8::font_8x8_glyph;
 use alloc::string::String;
 
@@ -90,7 +91,6 @@ impl Color {
 		}
 	}
 }
-
 pub struct Rect {
 	x: i32,
 	y: i32,
@@ -139,6 +139,7 @@ impl Rect {
 		self.h = h;
 	}
 }
+
 pub struct Text {
 	pub content: String,
 	pub x: i32,
@@ -175,7 +176,6 @@ impl Text {
 		lines * 8 * self.scale as i32
 	}
 }
-
 
 pub struct Line {
 	pub origin_x: i32,

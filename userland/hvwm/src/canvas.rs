@@ -1,8 +1,8 @@
 use alloc::vec;
 use alloc::vec::Vec;
-use uhv::{WM_TITLE_LEN, graphics::{Color, font_8x8_glyph}};
+use uhv::graphics::{Color, font_8x8_glyph, image::Image};
 
-use crate::wm::{CURSOR_H, CURSOR_W, ManagedWindow};
+use crate::wm::{CURSOR_H, CURSOR_W};
 pub struct Canvas {
 	pub width: usize,
 	pub height: usize,
@@ -241,5 +241,83 @@ impl Canvas {
 			}
 		}
 	}
+
+	pub fn blit_clipped(
+		&mut self, dx: i32, dy: i32, src: &[u32], sw: usize, sh: usize,
+		clip_x: i32, clip_y: i32, clip_w: i32, clip_h: i32
+	) {
+		if sw == 0 || sh == 0 || clip_w <= 0 || clip_h <= 0 { return; }
+		let x0 = dx.max(clip_x);
+		let y0 = dy.max(clip_y);
+		let x1 = (dx + sw as i32).min(clip_x + clip_w);
+		let y1 = (dy + sh as i32).min(clip_y + clip_h);
+		if x0 >= x1 || y0 >= y1 { return; }
+		for sy in y0..y1 {
+			if sy < 0 || sy as usize >= self.height { return; }
+			let row = (sy - dy) as usize;
+			let col = (x0 - dx) as usize;
+			let mut len = (x1 - x0) as usize;
+			let mut dest_x = x0;
+			if dest_x < 0 {
+				let skip = (-dest_x) as usize;
+				if skip >= len { continue; }
+				len -= skip;
+				dest_x = 0;
+			}
+			if dest_x as usize >= self.width { continue; }
+			if dest_x as usize + len > self.width {
+				len = self.width - dest_x as usize;
+			}
+			let src_col = (dest_x - dx) as usize;
+			let src_off = row * sw + src_col;
+			let dst_off = sy as usize * self.stride + dest_x as usize;
+			self.buf[dst_off..dst_off + len]
+				.copy_from_slice(&src[src_off..src_off + len]);
+		}
+	}
+
+	pub fn draw_image(&mut self, x: i32, y: i32, image: &Image) {
+		if image.w <= 0 || image.h <= 0 {
+			return;
+		}
+		let iw = image.w as usize;
+		let ih = image.h as usize;
+		let src_y0 = if y < 0 { (-y) as usize } else { 0 };
+		if src_y0 >= ih {
+			return;
+		}
+		let dest_y0 = y.saturating_add(src_y0 as i32);
+		if dest_y0 < 0 || dest_y0 >= self.height as i32 {
+			return;
+		}
+		let rows = (ih - src_y0).min(self.height - dest_y0 as usize);
+
+		let mut sx0 = 0i32;
+		let mut dx0 = x;
+		if dx0 < 0 {
+			sx0 = -dx0;
+			dx0 = 0;
+		}
+		if sx0 as usize >= iw || dx0 as usize >= self.width {
+			return;
+		}
+		let mut len = iw - sx0 as usize;
+		if dx0 as usize + len > self.width {
+			len = self.width - dx0 as usize;
+		}
+		if len == 0 {
+			return;
+		}
+
+		let mut row = alloc::vec![0u32; iw];
+		let sx0 = sx0 as usize;
+		for i in 0..rows {
+			if image.read_row(src_y0 + i, &mut row).is_err() {
+				return;
+			}
+			let dst_off = (dest_y0 as usize + i) * self.stride + dx0 as usize;
+			self.buf[dst_off..dst_off + len].copy_from_slice(&row[sx0..sx0 + len]);
+		}
+	} 
 }
 

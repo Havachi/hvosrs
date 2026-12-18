@@ -5,3 +5,4 @@ edition = "2024"
 
 [dependencies]
 uhv = {path="../uhv"}
+once_cell = { version = "1.21.4", default-features = false, features = ["alloc"] }

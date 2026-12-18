@@ -1,13 +1,33 @@
 mod macros;
+use alloc::vec::{self, Vec};
 use macros::*;
 
 mod rax;
 use rax::*;
 
-use crate::{SysTime, time::Timespec};
+use crate::{SEEK_END, SEEK_SET, SysTime, VfsFileOpenflags, println, time::Timespec};
 
 pub fn read(fd: i64, buf: &mut [u8]) -> i64 {
 	unsafe { syscall3(SYS_READ, fd as u64, buf.as_mut_ptr() as u64, buf.len() as u64) }
+}
+
+pub fn read_file(path: &str) -> Result<Vec<u8>, i64> {
+	let fd = open(path.as_bytes(), VfsFileOpenflags::O_RDONLY.bits() as u64);
+	if fd < 0 { return Err(fd); }
+	let len = lseek(fd, 0, SEEK_END);
+	if len < 0 { return Err(len); }
+	let ret = lseek(fd, 0, SEEK_SET);
+	if ret < 0 { return Err(len); }
+	let mut buf = alloc::vec![0u8; len as usize];
+	let mut readd = 0;
+
+	while readd < len {
+		let ret = read(fd, &mut buf[readd as usize..len as usize]);
+		if ret < 0 { return Err(ret); }
+		if ret == 0 {break; }
+		readd += ret;
+	}
+	return Ok(buf)
 }
 
 pub fn write(fd: i64, buf: &[u8]) -> i64 {
@@ -62,7 +82,7 @@ pub fn clone(entry: u64, stack: u64, tls: u64) -> i64 {
 }
 
 pub fn clone_with_tls(entry: u64, stack: u64) -> i64 {
-	let tp = unsafe { crate::tls::make_tls() };
+	let (tp, _) = unsafe { crate::tls::make_tls() };
 	clone(entry, stack, tp)
 }
 

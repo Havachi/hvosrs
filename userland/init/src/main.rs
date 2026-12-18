@@ -18,20 +18,15 @@ extern "Rust" fn main(_: isize, _: *const *const u8) -> i32 {
 	}
 	if wm_pid > 0 { wait_for_wm_ready(); }
 
-	let term_pid = fork();
-	if term_pid == 0 {
-		let r = execve(b"/bin/hvterm\0", core::ptr::null(), core::ptr::null());
+	let desk_pid = fork();
+	if desk_pid == 0 {
+		let r = execve(b"/bin/hvdesk", core::ptr::null(), core::ptr::null());
 		if r < 0 {
-			println!("init: execve(/bin/hvterm) failed: {}\n", errno_to_str(r));
+			println!("init: execve(/bin/hvdesk) failed: {}\n", errno_to_str(r));
 			exit(1);
 		}
 	}
-	if term_pid < 0 {
-		println!("init: fork for /bin/hvterm failed: {}\n", errno_to_str(term_pid));
-	}
-	if term_pid > 0 {
-		let _ = waitid(0, 0, 0, 0);
-	}
+
 	loop {
 		unsafe { core::arch::asm!("pause", options(nomem, nostack)) };
 	}

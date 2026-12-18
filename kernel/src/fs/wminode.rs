@@ -29,7 +29,7 @@ pub enum WmRequest {
 pub enum WmEvent {
 	WindowCreated { id: u32 },
 	MouseMove { x: i32, y: i32 },
-	MouseButton { button: u8, pressed: bool, x: i32, y: i32 },
+	MouseButton { id: u32, button: u8, pressed: bool, x: i32, y: i32 },
 	Key { code: u32, pressed: bool },
 	FocusGained { id: u32 },
 	FocusLost { id: u32 },

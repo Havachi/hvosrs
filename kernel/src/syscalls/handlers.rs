@@ -41,6 +41,7 @@ pub const SYS_MOUNT: usize = 165;
 pub const SYS_CLOCK_GETTIME: usize = 228;
 pub const SYS_WAITID: usize = 247;
 pub const SYS_OPENAT: usize = 257;
+pub const SYS_CLONE3: usize = 435;
 
 const MAX_IO: usize = 4096;
 const MAX_PATH: usize = 4096;
@@ -984,4 +985,31 @@ pub fn sys_clock_gettime(which: u64, dt: u64) -> i64 {
 		Ok(()) => 0,
 		Err(err) => err
 	}
+}
+
+pub struct CloneArgs {
+	flags: u64,
+	_pidfd: u64,
+	_child_tid: u64,
+	_parent_tid: u64,
+	_exit_signal: u64,
+	stack: u64,
+	stack_size: u64,
+	tls: u64,
+	_set_tid: u64,
+	_set_tid_size: u64,
+	_cgroup: u64,
+}
+
+pub fn sys_clone3(cl_args: u64, _size: u64) -> i64 {
+	let size = size_of::<CloneArgs>();
+
+	let cl = unsafe { &*(cl_args as *const CloneArgs) };
+
+	let flags = cl.flags;
+	let stack = cl.stack;
+	let stack_sz = cl.stack_size;
+	let tls = cl.tls;
+
+	neg(KernelErrors::EINVAL)
 }

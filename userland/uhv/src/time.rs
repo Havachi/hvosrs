@@ -170,3 +170,31 @@ pub const SEC_PER_HOURS: u64 = SEC_PER_MIN * SEC_PER_MIN;
 pub const SEC_PER_DAY: u64 = SEC_PER_HOURS * 24;
 pub const SEC_PER_WEEK: u64 = SEC_PER_DAY * 7;
 pub const MILLI_PER_DAY: u64 = 24 * 60 * 60 * 1000;
+
+
+pub fn fmt_hms_buf(millis: u64, out: &mut [u8]) -> &[u8] {
+    let day_secs = (millis / 1_000) % 86_400;
+    let hours = (day_secs / 3_600) as u8;
+    let mins = ((day_secs % 3_600) / 60) as u8;
+    let secs = (day_secs % 60) as u8;
+
+    let mut pos = 0;
+
+    for &b in &[
+        b'0' + (hours / 10),
+        b'0' + (hours % 10),
+        b':',
+        b'0' + (mins / 10),
+        b'0' + (mins % 10),
+        b':',
+        b'0' + (secs / 10),
+        b'0' + (secs % 10),
+    ] {
+        if pos < out.len() {
+            out[pos] = b;
+            pos += 1;
+        }
+    }
+
+    &out[..pos]
+}

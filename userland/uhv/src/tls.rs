@@ -42,7 +42,7 @@ fn get_ehdr_start_ptr() -> *const u8 {
 	(&raw const __ehdr_start).cast::<u8>()
 }
 
-pub unsafe fn make_tls() -> u64 {
+pub unsafe fn make_tls() -> (u64, u64) {
 	let ehdr = get_ehdr_start_ptr() as *const Elf64Header;
 	let phdrs = unsafe { get_ehdr_start_ptr().add((*ehdr).e_phoff as usize) } as *const Elf64Phdr;
 	let mut tls = None;
@@ -53,7 +53,7 @@ pub unsafe fn make_tls() -> u64 {
 			break;
 		}
 	}
-	let Some(ph) = tls else { return 0;};
+	let Some(ph) = tls else { return (0, 0);};
 	let align = (*ph).p_align.max(1) as usize;
 	let memsz = (*ph).p_memsz as usize;
 	let filesz = (*ph).p_filesz as usize;
@@ -66,7 +66,7 @@ pub unsafe fn make_tls() -> u64 {
 		-1,
 		0
 	);
-	if raw < 0 { return 0;}
+	if raw < 0 { return (0, 0);}
 	let image = (raw as usize).div_ceil(align) * align;
 	unsafe { core::ptr::copy_nonoverlapping((*ph).p_vaddr as *const u8, image as *mut u8, filesz) };
 	if memsz > filesz {
@@ -74,5 +74,5 @@ pub unsafe fn make_tls() -> u64 {
 	}
 	let tp = image + aligned;
 	unsafe { (tp as *mut u64).write(tp as u64) };
-	tp as u64
+	(tp as u64, (aligned + align + 8) as u64)
 }

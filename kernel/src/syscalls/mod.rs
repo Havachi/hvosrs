@@ -54,6 +54,7 @@ const fn make_table() -> [SyscallFn; NR_SYSCALLS] {
 	t[SYS_CLOCK_GETTIME] = |_,which,dt,_,_,_,_,_| sys_clock_gettime(which, dt);
 	t[SYS_WAITID] = |_,idtype,id,infop,option,_,_,f| sys_waitid(idtype, id, infop, option, f);
 	t[SYS_OPENAT] = |_,dfd, path_ptr, flags, mode, _,_,_| sys_openat(dfd, path_ptr, flags, mode);
+	t[SYS_CLONE3] = |_,cl_args, size,_,_,_,_,_| sys_clone3(cl_args, size);
 	t
 }
 
