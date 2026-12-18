@@ -1,0 +1,4 @@
+[Desktop Entry]
+Name=HvText
+Exec=/bin/htext
+Terminal=true

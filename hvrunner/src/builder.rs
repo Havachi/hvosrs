@@ -306,55 +306,7 @@ impl Builder {
 		}
 		Ok(())
 	}
-	fn copy_media_files(
-		src_root: &std::path::Path,
-		dst_root: &std::path::Path,
-		rel_dir: &std::path::Path,
-		archive_paths: &mut Vec<String>,
-	) -> Result<(), BuildError> {
-		let current_src = src_root.join(rel_dir);
-		let current_dst = dst_root.join(rel_dir);
-		std::fs::create_dir_all(&current_dst).map_err(|_| BuildError::CreateDirectoryFailed)?;
-
-		let entries = std::fs::read_dir(&current_src).map_err(|e| {
-			eprintln!("{}: {:#?}", e, current_src);
-			BuildError::CopyKernelBinaryFailed
-		})?;
-
-		for entry in entries {
-			let entry = entry.map_err(|e| {
-				eprintln!("{}: {:#?}", e, current_src);
-				BuildError::CopyKernelBinaryFailed
-			})?;
-			let file_type = entry.file_type().map_err(|e| {
-				eprintln!("{}: {:#?}", e, entry.path());
-				BuildError::CopyKernelBinaryFailed
-			})?;
-			let rel_path = rel_dir.join(entry.file_name());
-
-			if file_type.is_dir() {
-				Self::copy_media_files(src_root, dst_root, &rel_path, archive_paths)?;
-			} else if file_type.is_file() {
-				let src_path = src_root.join(&rel_path);
-				let dst_path = dst_root.join(&rel_path);
-				std::fs::copy(&src_path, &dst_path).map_err(|e| {
-					eprintln!("{}: {:#?}", e, src_path);
-					BuildError::CopyKernelBinaryFailed
-				})?;
-
-				// `cpio` runs with `.current_dir(&initrd)`, so paths must be relative to `initrd`
-				// and use forward slashes even on non-Unix hosts.
-				let archive_rel = rel_path
-					.components()
-					.map(|c| c.as_os_str().to_string_lossy())
-					.collect::<Vec<_>>()
-					.join("/");
-				archive_paths.push(format!("share/{archive_rel}"));
-			}
-		}
-
-		Ok(())
-	}
+	
 	fn copy_userland_programs(&mut self) -> Result<(), BuildError> {
 		let bins = self.userland_bins()?;
 		let root = self.workspace_root()?;
@@ -374,16 +326,9 @@ impl Builder {
 			archive_paths.push(format!("bin/{binary}"));
 		}
 
-		let src_medias = root.join("media");
-		let dst_medias = initrd.join("share");
-		std::fs::create_dir_all(&dst_medias).map_err(|_| BuildError::CreateDirectoryFailed)?;
-		if src_medias.exists() {
-			Self::copy_media_files(
-				&src_medias,
-				&dst_medias,
-				std::path::Path::new(""),
-				&mut archive_paths,
-			)?;
+		let initroot = root.join("initroot");
+		if initroot.exists() {
+			copy_tree(&initroot, &initrd, std::path::Path::new(""), &mut archive_paths)?;
 		}
 
 		let target_cpio = File::create(root.join("target/iso_root/initrd"))?;
@@ -595,5 +540,57 @@ mod locate_cargo_manifest {
 	}
 }
 
+fn copy_tree(
+	src_root: &std::path::Path,
+	dst_root: &std::path::Path,
+	rel_dir: &std::path::Path,
+	archive_paths: &mut Vec<String>,
+) -> Result<(), BuildError> {
+	if !rel_dir.as_os_str().is_empty() {
+		let archive_rel = rel_dir
+			.components()
+			.map(|c| c.as_os_str().to_string_lossy())
+			.collect::<Vec<_>>()
+			.join("/");
+		archive_paths.push(archive_rel);
+	}
+	let current_src = src_root.join(rel_dir);
+	std::fs::create_dir_all(dst_root.join(rel_dir)).map_err(|_| BuildError::CreateDirectoryFailed)?;
+	let entries = std::fs::read_dir(&current_src).map_err(|e| {
+		eprintln!("{}: {:#?}", e, current_src);
+		BuildError::CopyKernelBinaryFailed
+	})?;
 
+    for entry in entries {
+        let entry = entry.map_err(|e| {
+            eprintln!("{}: {:#?}", e, current_src);
+            BuildError::CopyKernelBinaryFailed
+        })?;
+        let file_type = entry.file_type().map_err(|e| {
+            eprintln!("{}: {:#?}", e, entry.path());
+            BuildError::CopyKernelBinaryFailed
+        })?;
+        let rel_path = rel_dir.join(entry.file_name());
 
+        if file_type.is_dir() {
+        	copy_tree(src_root, dst_root, &rel_path, archive_paths)?;
+        } else if file_type.is_file() {
+            let src_path = src_root.join(&rel_path);
+            let dst_path = dst_root.join(&rel_path);
+            if let Some(parent) = dst_path.parent() {
+                std::fs::create_dir_all(parent).map_err(|_| BuildError::CreateDirectoryFailed)?;
+            }
+            std::fs::copy(&src_path, &dst_path).map_err(|e| {
+                eprintln!("{}: {:#?}", e, src_path);
+                BuildError::CopyKernelBinaryFailed
+            })?;
+            let archive_rel = rel_path
+                .components()
+                .map(|c| c.as_os_str().to_string_lossy())
+                .collect::<Vec<_>>()
+                .join("/");
+            archive_paths.push(archive_rel);
+        }
+    }
+	Ok(())
+}

@@ -1,0 +1,4 @@
+[Desktop Entry]
+Name=HvClock
+Exec=/bin/hvclock
+Terminal=false

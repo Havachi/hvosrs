@@ -1,11 +1,11 @@
 mod macros;
-use alloc::vec::{self, Vec};
+use alloc::vec::Vec;
 use macros::*;
 
 mod rax;
 use rax::*;
 
-use crate::{SEEK_END, SEEK_SET, SysTime, VfsFileOpenflags, println, time::Timespec};
+use crate::{SEEK_END, SEEK_SET, SysTime, VfsFileOpenflags, time::Timespec};
 
 pub fn read(fd: i64, buf: &mut [u8]) -> i64 {
 	unsafe { syscall3(SYS_READ, fd as u64, buf.as_mut_ptr() as u64, buf.len() as u64) }

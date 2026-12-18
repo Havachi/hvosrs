@@ -1,7 +1,7 @@
 #![no_std]
 #![no_main]
 extern crate alloc;
-use alloc::{collections::btree_map::IterMut, vec::Vec};
+use alloc::{string::String, vec::Vec};
 use uhv::{graphics::{Color, Rect, image::load_image}, protocol::WmEvent, screen::Screen, time::fmt_hms_buf, *};
 
 const PANEL_COLOR: u32 = 0x666666;
@@ -18,7 +18,7 @@ extern "Rust" fn main(_: isize, _: *const *const u8) -> i32 {
 	let Ok(screen) = WmConnection::get_screen(0) else { return -1; };
 	let Ok(desktop_id) = create_background(&mut wm, screen) else { return -1 };
 	let Ok(mut bar) = Taskbar::empty(&mut wm, screen) else { return -1; };
-	bar.add_item(TaskbarItem::start(TASKBAR_HEIGHT));
+	bar.add_item(TaskbarItem::start());
 	bar.add_item(TaskbarItem::spacer());
 	bar.add_item(TaskbarItem::clock());
 
@@ -69,7 +69,7 @@ fn destroy_desk(wm: &mut WmConnection, desktop_id: WindowId, bar: &Taskbar) {
 fn create_background(wm: &mut WmConnection, screen: Screen) -> Result<WindowId, i64> {
 	let desktop_id =  wm.create_desktop(0, 0,screen.width as i32, screen.height as i32)?;
 	wm.fill_rect(desktop_id, 0, 0, screen.width as i32, screen.height as i32, 0x0)?;
-	draw_file(wm, desktop_id, "/share/wp.bmp\0", 0, 0)?;
+	draw_file(wm, desktop_id, "/usr/share/wallpaper/wp.bmp\0", 0, 0)?;
 	Ok(desktop_id)
 }
 
@@ -117,9 +117,9 @@ pub struct TaskbarItem {
 }
 
 impl TaskbarItem {
-	pub fn start(h: i32) -> Self {
+	pub fn start() -> Self {
 		Self {
-			kind: BarItemKind::Start { pressed: false, menu: None },
+			kind: BarItemKind::Start { pressed: false, menu: None, entries: scan_app() },
 			rect: Rect::new(0, 0, 0, 0),
 			on_click: Some(toggle_start_menu),
 			pref_w: 5*8+8,
@@ -150,7 +150,7 @@ impl TaskbarItem {
 }
 
 pub enum BarItemKind {
-	Start { pressed: bool, menu: Option<WindowId> },
+	Start { pressed: bool, menu: Option<WindowId>, entries: Vec<MenuEntry>},
 	Spacer,
 	Clock,
 }
@@ -313,10 +313,15 @@ impl Taskbar {
 			return false;
 		};
 		let row = (y - 4) / MENU_ROW;
-		if row >= 0 && (row as usize) < MENU_ENTRIES.len() {
-			launch(MENU_ENTRIES[row as usize].path);
-		}
-		if let BarItemKind::Start { pressed, menu } = &mut slot.kind {
+		if let BarItemKind::Start { entries, ..} = &mut slot.kind {
+			if row >= 0 && (row as usize) < entries.len() {
+				if let Some(entry) = entries.get(row as usize) {
+					launch(entry.path.clone(), entry.terminal);
+				}
+			}
+		} 
+
+		if let BarItemKind::Start { pressed, menu,.. } = &mut slot.kind {
 			if let Some(menu_id) = menu.take() {
 				let _ = wm.destroy_window(menu_id);
 			}
@@ -331,20 +336,21 @@ impl Taskbar {
 }
 
 pub fn toggle_start_menu(wm: &mut WmConnection, item: &mut TaskbarItem) {
-	let BarItemKind::Start { pressed, menu } = &mut item.kind else { return; };
+	let BarItemKind::Start { pressed, menu, entries} = &mut item.kind else { return; };
 	if let Some(id) = menu.take() {
 		let _ = wm.destroy_window(id);
 		*pressed = false;
 		return;
 	}
+	*entries = scan_app();
 
-	let menu_h = (8 + MENU_ENTRIES.len() as i32 * MENU_ROW).min(MENU_MIN_H);
+	let menu_h = (8 + entries.len() as i32 * MENU_ROW).min(MENU_MIN_H);
 	let Ok(id) = wm.create_popup(item.rect.x(), item.rect.y() - menu_h, MENU_W, menu_h) else { return; };
 	let base_color = Color::from_u32(PANEL_COLOR);
 	let _ = wm.fill_rect(id, 0, 0, MENU_W, menu_h, base_color.as_u32());
-	for (i, entry) in MENU_ENTRIES.iter().enumerate() {
+	for (i, entry) in entries.iter().enumerate() {
 		let y = (i as i32 * MENU_ROW) + 4;
-		let _ = wm.draw_button(id, 4, y, MENU_W - 8, MENU_ROW - 4, base_color.darken(10).as_u32(), entry.label, 0xFFFFFF, 1);
+		let _ = wm.draw_button(id, 4, y, MENU_W - 8, MENU_ROW - 4, base_color.darken(10).as_u32(), &entry.label, 0xFFFFFF, 1);
 	}
 	let _ = wm.present(id);
 	*menu = Some(id);
@@ -352,20 +358,84 @@ pub fn toggle_start_menu(wm: &mut WmConnection, item: &mut TaskbarItem) {
 }
 
 
-struct MenuEntry { label: &'static [u8], path: &'static [u8] }
-const MENU_ENTRIES: &[MenuEntry] = &[
-	MenuEntry { label: b"Terminal", path: b"/bin/hvterm\0" },
-	MenuEntry { label: b"Clock", path: b"/bin/hvclock\0" },
-];
+pub struct MenuEntry { label: Vec<u8>, path: Vec<u8>, terminal: bool }
 
 const MENU_W: i32 = 160;
 const MENU_ROW: i32 = 24;
 const MENU_MIN_H: i32 = MENU_ROW * 4;
-fn launch(path: &[u8]) {
-	let pid = fork();
-	if pid == 0 {
-		let argv: [*const u8; 2] = [path.as_ptr(), core::ptr::null()];
-		execve(path, argv.as_ptr(), core::ptr::null());
-		exit(1)
+fn launch(path: Vec<u8>, term: bool) {
+	if term == true {
+
+	} else {
+		let pid = fork();
+		if pid == 0 {
+			let argv: [*const u8; 2] = [path.as_ptr(), core::ptr::null()];
+			execve(&path, argv.as_ptr(), core::ptr::null());
+			exit(1)
+		}
 	}
+}
+
+fn scan_app() -> Vec<MenuEntry> {
+	const APPS: &str = "/usr/share/applications";
+	let fd = open(APPS.as_bytes(), (VfsFileOpenflags::O_DIRECTORY | VfsFileOpenflags::O_RDONLY).bits() as u64);
+	if fd < 0 {
+		return Vec::new();
+	}
+
+	let mut names = Vec::new();
+	let mut raw = [0u8; 512];
+	loop {
+		let n = getdents(fd, &mut raw);
+		if n <= 0 {
+			break;
+		}
+		let mut off = 0usize;
+		while off + 19 <= n as usize {
+			let reclen = u16::from_le_bytes([raw[off + 16], raw[off +17]]) as usize;
+			if reclen == 0 || off + reclen > n as usize {
+				break;
+			}
+			let name_end = raw[off + 19..off + reclen].iter().position(|&b| b == 0).unwrap_or(0);
+			let name = &raw[off + 19..off + 19 + name_end];
+			if raw[off + 18] == 8 && name.ends_with(b".desktop") {
+				names.push(name.to_vec());
+			}
+			off += reclen;
+		}
+	}
+	close(fd);
+	let mut entries = Vec::new();
+	for name in names {
+		let mut path = String::from(APPS);
+		path.push('/');
+		path.push_str(core::str::from_utf8(&name).unwrap_or(""));
+		let Ok(text) = read_file(&path) else { continue };
+		let Some(entry) = parse_desktop(&text) else { continue };
+		entries.push(entry);
+	}
+	entries.sort_by(|a, b| a.label.cmp(&b.label));
+	return entries;
+}
+
+fn parse_desktop(buf: &[u8]) -> Option<MenuEntry> {
+    let mut label = None;
+    let mut path = None;
+    let mut terminal = false;
+    for line in buf.split(|&b| b == b'\n') {
+        let line = line.strip_suffix(&[b'\r']).unwrap_or(line);
+        let Some(eq) = line.iter().position(|&b| b == b'=') else { continue };
+        let key = &line[..eq];
+        let value = &line[eq + 1..];
+        if key == b"Name" && label.is_none() {
+            label = Some(value.to_vec());
+        } else if key == b"Exec" && path.is_none() {
+            let mut path_bytes = value.to_vec();
+            path_bytes.push(0);
+            path = Some(path_bytes);
+        } else if key == b"Terminal" {
+            terminal = value == b"true";
+        }
+    }
+    Some(MenuEntry { label: label?, path: path?, terminal })
 }

@@ -54,7 +54,7 @@ impl WindowManager {
 	pub fn new(screen_w: i32, screen_h: i32) -> Self {
 		let _ = CLOSE_ICON.get_or_init(|| {
 			alloc::boxed::Box::new(
-				load_image("/share/close.png")
+				load_image("/usr/share/icons/close.png")
 					.and_then(Image::decoded)
 					.unwrap_or_else(|_| Image::empty()),
 			)
