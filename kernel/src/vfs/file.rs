@@ -42,17 +42,26 @@ bitflags! {
 
 pub const AT_FDCWD: i64 = -100;
 
-#[derive(Clone)]
 pub struct VfsFile {
 	pub inode: Arc<dyn Inode>,
 	pub offset: Arc<spin::Mutex<u64>>,
 	pub flags: VfsFileOpenflags,
-	pub driver_data: Option<Arc<dyn Any + Send + Sync>>
+	pub driver_data: Option<Arc<dyn Any + Send + Sync>>,
+	/// True only for the value stored in an fd-table slot.
+	fd_slot: bool,
 }
 
 impl VfsFile {
 	pub fn new(inode: Arc<dyn Inode>, offset: u64, flags: VfsFileOpenflags) -> Self {
-		Self { inode, offset: Arc::new(spin::Mutex::new(offset)), flags, driver_data: None }
+		Self { inode, offset: Arc::new(spin::Mutex::new(offset)), flags, driver_data: None, fd_slot: false }
+	}
+
+	/// Mark this value as an fd-table entry and count it on the inode.
+	pub fn into_slot(mut self) -> Self {
+		let off = *self.offset.lock();
+		self.fd_slot = true;
+		self.inode.clone().on_fd_installed(off);
+		self
 	}
 	pub fn with_driver_data(mut self, data: Arc<dyn Any + Send + Sync>) -> Self {
 		self.driver_data = Some(data);
@@ -60,6 +69,28 @@ impl VfsFile {
 	}
 	pub fn len(&self) -> usize {
 		self.inode.len()
+	}
+}
+
+impl Clone for VfsFile {
+	fn clone(&self) -> Self {
+		Self {
+			inode: self.inode.clone(),
+			offset: self.offset.clone(),
+			flags: self.flags,
+			driver_data: self.driver_data.clone(),
+			fd_slot: false,
+		}
+	}
+}
+
+impl Drop for VfsFile {
+	fn drop(&mut self) {
+		if !self.fd_slot {
+			return;
+		}
+		let off = *self.offset.lock();
+		self.inode.clone().on_fd_removed(off);
 	}
 }
 

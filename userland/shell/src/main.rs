@@ -30,11 +30,11 @@ extern "Rust" fn main(_: isize, _: *const *const u8) -> i32 {
 	let mut cursor = 0usize;
 	print!("{}", env.prompt);
 	loop {
-		let mut c = getchar();
+		let Some(mut c) = next_byte() else { return 0 };
 		while c != b'\n' {
 			if c == 0x1B {//Handle extended codes
-				let bracket = getchar();
-				let dir = getchar();
+				let Some(bracket) = next_byte() else { return 0 };
+				let Some(dir) = next_byte() else { return 0 };
 				if bracket == b'[' {
 					//left arrow
 					if dir == b'D' && cursor > 0 {
@@ -73,7 +73,8 @@ extern "Rust" fn main(_: isize, _: *const *const u8) -> i32 {
 				move_left(line_buffer.len() - cursor - 1);
 				cursor += 1;
 			}
-			c = getchar();
+			let Some(next) = next_byte() else { return 0 };
+			c = next;
 		}
 		
 		let line = str::from_utf8(&line_buffer).unwrap_or("");
@@ -98,6 +99,12 @@ extern "Rust" fn main(_: isize, _: *const *const u8) -> i32 {
 		line_buffer.clear();
 		cursor = 0;
 	}
+}
+
+fn next_byte() -> Option<u8> {
+	let mut b = [0u8];
+	let n = read(0, &mut b);
+	if n <= 0 { None } else { Some(b[0]) }
 }
 
 fn repl(env: &mut Env, buf: &Vec<u8>) -> Result<(), i64> {

@@ -72,6 +72,12 @@ pub trait Inode: Send + Sync + Debug {
 	fn fb_pages(self: Arc<Self>) -> Option<(PhysAddr, usize)> {
 		None
 	}
+
+	/// An fd-table slot now holds this inode. `offset` is the file offset (the wm client id).
+	fn on_fd_installed(self: Arc<Self>, _offset: u64) {}
+
+	/// An fd-table slot holding this inode was removed.
+	fn on_fd_removed(self: Arc<Self>, _offset: u64) {}
 }
 
 

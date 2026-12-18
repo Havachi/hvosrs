@@ -1,5 +1,6 @@
 pub mod process;
 
+use alloc::vec::Vec;
 use core::{arch::naked_asm, sync::atomic::{AtomicBool, AtomicU8, AtomicU32, AtomicU64}};
 use spin::Mutex;
 use x86_64::{PhysAddr, VirtAddr, registers::{control::{Cr3, Cr3Flags}, model_specific::FsBase}, structures::paging::PhysFrame};
@@ -16,6 +17,20 @@ pub static CURRENT_PID: AtomicU32 = AtomicU32::new(0xFFFF);
 /// Top of the current process kernel stack (same value as TSS RSP0); used on syscall entry.
 #[unsafe(no_mangle)]
 pub static CURRENT_KSTACK_TOP: AtomicU64 = AtomicU64::new(0);
+
+/// Pty hangups recorded while an fd slot is dropped. Flushed after `PROCESS_TABLE` is released.
+static FD_WAKES: Mutex<Vec<BlockedBy>> = Mutex::new(Vec::new());
+
+pub fn queue_fd_wake(reason: BlockedBy) {
+	FD_WAKES.lock().push(reason);
+}
+
+pub fn flush_fd_wakes() {
+	let wakes = core::mem::take(&mut *FD_WAKES.lock());
+	for reason in wakes {
+		wake_by_blockedby(reason);
+	}
+}
 
 /// Top of the current process kernel stack (TSS RSP0); used when entering syscalls.
 pub fn current_kstack_top() -> u64 {
@@ -403,18 +418,23 @@ fn unblock_reason(reason: BlockedBy) {
 }
 
 pub fn wake_parent(ppid: ProcessId) {
+	// waitid parks the parent as Blocked and leaves it on no queue.
+	// Every other state already has a queue. Pushing it again writes
+	// next_pid and cuts that queue. hvdesk is asleep in nanosleep when
+	// a terminal exits, and losing the sleep list stops the timer walk.
 	let mut pt = PROCESS_TABLE.lock();
 	let proc = match pt[ppid as usize].as_mut() {
 		Some(p) => p,
 		None => return,
 	};
-	if proc.state == ProcessState::Blocked {
-		proc.state = ProcessState::Ready;
+	if proc.state != ProcessState::Blocked {
+		return;
 	}
-	let mut sched = SCHEDULER.lock();
+	proc.state = ProcessState::Ready;
 	let proc_prio = proc.priority;
 	let proc_pid = proc.pid;
 	drop(pt);
+	let mut sched = SCHEDULER.lock();
 	sched.run_queues[proc_prio as usize].push(proc_pid);
 	drop(sched);
 }
@@ -639,9 +659,12 @@ extern "C" fn fbdev_flush() -> ! {
 	x86_64::instructions::interrupts::enable();
 	loop {
 		sleep_current(16);
-		let mut fb = FBDEV.lock();
-		if let Some((x,y,w,h)) = fb.take_dirty() {
-			fb.flush_rect(x, y, w, h);
+		let job = {
+			let mut fb = FBDEV.lock();
+			fb.take_dirty().and_then(|(x, y, w, h)| fb.plan_flush(x, y, w, h))
+		};
+		if let Some(job) = job {
+			job.run();
 		}
 	}
 }

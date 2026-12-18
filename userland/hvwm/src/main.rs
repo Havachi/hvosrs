@@ -6,7 +6,7 @@ pub mod fb;
 pub mod window;
 
 extern crate alloc;
-use uhv::{display::{FbFixScreenInfo, FbVarScreenInfo}, ioctl::{WM_IOCTL_CLAIM_OWNER, WM_IOCTL_POP_REQUEST, WM_IOCTL_PUSH_EVENT}, protocol::{WmEvent, WmRequest}, *};
+use uhv::{display::{FbFixScreenInfo, FbVarScreenInfo}, ioctl::{WM_IOCTL_CLAIM_OWNER, WM_IOCTL_POP_CLOSED, WM_IOCTL_POP_REQUEST, WM_IOCTL_PUSH_EVENT}, protocol::{WmEvent, WmRequest}, *};
 
 use crate::{canvas::Canvas, fb::Framebuffer, window::ManagedWindow, wm::WindowManager};
 
@@ -87,6 +87,7 @@ extern "Rust" fn main(_: isize, _: *const *const u8) -> i32 {
 			};
 			wm.handle_request(client, req, |cid, evt| push_event(wm_fd, cid, &evt));
 		}
+		poll_closed(wm_fd, &mut wm);
 		let prev_cx = cx;
 		let prev_cy = cy;
 		poll_mouse(mouse_fd, &mut cx, &mut cy, &mut left, fb.fb_width as i32, fb.fb_height as i32);
@@ -118,6 +119,17 @@ fn mono_ms() -> u64 {
 	let mut time = SysTime::default();
 	let _ = sys_clock_gettime(1, &mut time);
 	time.millis
+}
+
+fn poll_closed(wm_fd: i64, wm: &mut WindowManager) {
+	let mut buf = [0u8; 4];
+	loop {
+		let r = ioctl(wm_fd, WM_IOCTL_POP_CLOSED, 0, &mut buf);
+		if r < 0 {
+			break;
+		}
+		wm.destroy_client(u32::from_le_bytes(buf));
+	}
 }
 
 fn push_event(wm_fd: i64, client: u32, evt: &WmEvent){

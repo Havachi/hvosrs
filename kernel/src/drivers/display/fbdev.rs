@@ -19,6 +19,32 @@ pub struct FbInfo {
 	pub len: u64,
 }
 
+/// Bytes to copy from the back buffer to the live framebuffer.
+/// The addresses stay valid for the life of the machine, so the copy
+/// does not need the `FBDEV` lock.
+pub struct FbFlush {
+	dst: *mut u8,
+	src: *const u8,
+	dst_pitch: usize,
+	src_pitch: usize,
+	row_bytes: usize,
+	rows: usize,
+}
+
+impl FbFlush {
+	pub fn run(self) {
+		unsafe {
+			for row in 0..self.rows {
+				core::ptr::copy_nonoverlapping(
+					self.src.add(row * self.src_pitch),
+					self.dst.add(row * self.dst_pitch),
+					self.row_bytes,
+				);
+			}
+		}
+	}
+}
+
 pub struct FbDevice {
 	info: FbInfo,
 	live_fb_phys: PhysAddr,
@@ -83,6 +109,26 @@ impl FbDevice {
 				core::ptr::copy_nonoverlapping(s, d, row_bytes);
 			}
 		}
+	}
+
+	/// Snapshot of one dirty rectangle. The copy runs after `FBDEV` is released.
+	pub fn plan_flush(&self, x: u32, y: u32, w: u32, h: u32) -> Option<FbFlush> {
+		if x >= self.info.width || y >= self.info.height { return None; }
+		let w = w.min(self.info.width - x) as usize;
+		let h = h.min(self.info.height - y) as usize;
+		if w == 0 || h == 0 { return None; }
+		let dst = phys_to_virt(self.live_fb_phys);
+		let src = self.back_buffer_virt();
+		let x = x as usize;
+		let y = y as usize;
+		Some(FbFlush {
+			dst: unsafe { dst.as_mut_ptr::<u8>().add(y * self.live_pitch as usize + x * 4) },
+			src: unsafe { src.as_ptr::<u8>().add(y * self.info.pitch as usize + x * 4) },
+			dst_pitch: self.live_pitch as usize,
+			src_pitch: self.info.pitch as usize,
+			row_bytes: w * 4,
+			rows: h,
+		})
 	}
 
 	pub fn flush_rect(&self, x: u32, y: u32, w: u32, h: u32) {

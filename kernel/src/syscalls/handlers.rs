@@ -2,7 +2,7 @@ use core::str;
 use alloc::slice;
 use x86_64::{PhysAddr, VirtAddr, registers::{control::Cr3, model_specific::FsBase}, structures::paging::{Page, PageTableFlags, PhysFrame, Size4KiB}};
 use crate::{
-	arch::x86_64::{paging::{map_phys_page, switch_pml4}, syscall::SyscallFrame}, errno::KernelErrors::{self, EAGAIN}, interrupts::PIT_HZ, memory::{PAGE_SIZE, USER_HEAP_RANGE, mmap::{mmap_inner, munmap_inner}, pmm::PhysAllocator}, scheduler::{self, CURRENT_PID, PROCESS_TABLE, add_proc, alloc_fd, block_current, process::{self, MAX_FD_PER_PROCESS, find_zombie, fork_child_from, get_cwd, has_waitable_child, reap}, schedule, sleep_current, wake_by_blockedby, with_current_process}, syscalls::{
+	arch::x86_64::{paging::{map_phys_page, switch_pml4}, syscall::SyscallFrame}, errno::KernelErrors::{self, EAGAIN}, interrupts::PIT_HZ, memory::{PAGE_SIZE, USER_HEAP_RANGE, mmap::{mmap_inner, munmap_inner}, pmm::PhysAllocator}, scheduler::{self, CURRENT_PID, PROCESS_TABLE, add_proc, alloc_fd, block_current, flush_fd_wakes, process::{self, MAX_FD_PER_PROCESS, find_zombie, fork_child_from, get_cwd, has_waitable_child, reap}, schedule, sleep_current, wake_by_blockedby, with_current_process}, syscalls::{
 		copy_user_args, copy_user_env, user_access::{copy_from_user_into, copy_to_user, copy_user_cstr},
 	}, time::{BOOT_EPOCH, EPOCH, SysTime, Timespec}, vfs::{self, SeekOrigin, file::{AT_FDCWD, VfsFileOpenflags}, get_root_dentry, inode::{Inode, VfsInodeType}, lookup, mkdir, path::{is_absolute, path_basename, path_parent, path_walk}},
 };
@@ -202,7 +202,7 @@ pub fn sys_open(path_ptr: u64, flags: u64, mode: u64) -> i64 {
 	let ret = 	match with_current_process(|proc| {
 		let mut mm = proc.mm.lock();
 		let fd = alloc_fd(&mut mm).ok_or(KernelErrors::EINVAL)?;
-		mm.fd_table[fd as usize] = Some(file);
+		mm.fd_table[fd as usize] = Some(file.into_slot());
 		Ok(fd)
 	}) {
 		Some(Ok(fd)) => fd as i64,
@@ -231,6 +231,7 @@ pub fn sys_close(fd: i32) -> i64 {
 			if is_fifo {
 				wake_by_blockedby(process::BlockedBy::Pipe);
 			}
+			flush_fd_wakes();
 			0
 		},
 		Some(Err(e)) => neg(e),
@@ -676,7 +677,7 @@ pub fn sys_pipe(fildes_ptr: u64) -> i64 {
 
 		let rfd = alloc_fd(&mut mm).ok_or(KernelErrors::EMFILE)?;
 		mm.fd_table[rfd as usize] = Some(
-			vfs::file::VfsFile::new(r, 0, VfsFileOpenflags::O_RDONLY)
+			vfs::file::VfsFile::new(r, 0, VfsFileOpenflags::O_RDONLY).into_slot()
 		);
 
 		let wfd = match alloc_fd(&mut mm) {
@@ -687,7 +688,7 @@ pub fn sys_pipe(fildes_ptr: u64) -> i64 {
 			}
 		};
 		mm.fd_table[wfd as usize] = Some(
-			vfs::file::VfsFile::new(w, 0, VfsFileOpenflags::O_WRONLY)
+			vfs::file::VfsFile::new(w, 0, VfsFileOpenflags::O_WRONLY).into_slot()
 		);
 		
 		Ok([rfd, wfd])
@@ -732,7 +733,7 @@ pub fn sys_dup(old_fd: u64) -> i64 {
 		}
 		let mut file = mm.fd_table[old_idx].clone().ok_or(KernelErrors::EBADF)?;
 		file.flags.remove(VfsFileOpenflags::O_CLOEXEC);
-		mm.fd_table[new_idx] = Some(file);
+		mm.fd_table[new_idx] = Some(file.into_slot());
 		Ok(new_fd as i64)
 	})
 	.unwrap_or(Err(KernelErrors::EBADF))
@@ -740,7 +741,7 @@ pub fn sys_dup(old_fd: u64) -> i64 {
 }
 
 pub fn sys_dup2(old_fd: u64, new_fd: u64) -> i64 {
-	with_current_process(|proc| {
+	let ret = with_current_process(|proc| {
 		let mut mm = proc.mm.lock();
 		if old_fd == new_fd {
 			let idx = usize::try_from(old_fd).map_err(|_| KernelErrors::EBADF)?;
@@ -757,11 +758,13 @@ pub fn sys_dup2(old_fd: u64, new_fd: u64) -> i64 {
 		}
 		let mut file = mm.fd_table[old_idx].clone().ok_or(KernelErrors::EBADF)?;
 		file.flags.remove(VfsFileOpenflags::O_CLOEXEC);
-		mm.fd_table[new_idx] = Some(file);
+		mm.fd_table[new_idx] = Some(file.into_slot());
 		Ok(new_fd as i64)
 	})
 	.unwrap_or(Err(KernelErrors::EBADF))
-	.unwrap_or_else(neg)
+	.unwrap_or_else(neg);
+	flush_fd_wakes();
+	ret
 }
 
 pub fn sys_nanosleep(ticks_ptr: u64) -> i64 {
@@ -913,7 +916,7 @@ pub fn sys_openat(dfd: u64, path_ptr: u64, flags: u64, mode: u64) -> i64 {
 		match with_current_process(|proc| {
 			let mut mm = proc.mm.lock();
 			let fd = alloc_fd(&mut mm).ok_or(KernelErrors::EINVAL)?;
-			mm.fd_table[fd as usize] = Some(file);
+			mm.fd_table[fd as usize] = Some(file.into_slot());
 			Ok(fd)
 		}) {
 			Some(Ok(fd)) => fd as i64,

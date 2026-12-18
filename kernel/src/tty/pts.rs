@@ -1,7 +1,9 @@
 use alloc::{collections::BTreeMap, sync::Arc, vec::Vec};
 use spin::Mutex;
 
-use crate::{errno::KernelErrors, fs::devtmpfs::makedev, scheduler::wake_by_blockedby, tty::pty::Pty, vfs::{InodeId, Stat, dentry::VfsDentry, file::S_IFCHR, inode::{Inode, NEXT_INO, ReadWait, VfsInodeType}}};
+use core::sync::atomic::Ordering;
+
+use crate::{errno::KernelErrors, fs::devtmpfs::makedev, scheduler::{queue_fd_wake, wake_by_blockedby}, tty::pty::Pty, vfs::{InodeId, Stat, dentry::VfsDentry, file::S_IFCHR, inode::{Inode, NEXT_INO, ReadWait, VfsInodeType}}};
 
 #[derive(Debug)]
 pub struct PtsDirInode {
@@ -97,7 +99,6 @@ pub struct PtySlaveInode{
 
 impl PtySlaveInode {
 	pub fn new(pty: Arc<Pty>) -> Self {
-		*pty.slave_open.lock() = true;
 		Self {
 			id: NEXT_INO.fetch_add(1, core::sync::atomic::Ordering::Relaxed),
 			pty,
@@ -126,7 +127,7 @@ impl Inode for PtySlaveInode {
 	fn read_at(self: Arc<Self>, _: u64, buf: &mut[u8]) -> Result<usize, KernelErrors> {
 		let mut ldisc = self.pty.ldisc.lock();
 		if ldisc.completed.is_empty() {
-			if !*self.pty.master_open.lock() {
+			if self.pty.master_fds.load(Ordering::Acquire) == 0 {
 				return Ok(0);
 			}
 			return Err(KernelErrors::EAGAIN);
@@ -163,5 +164,17 @@ impl Inode for PtySlaveInode {
 	fn statfs(&self) -> Result<crate::vfs::superblock::Statfs, KernelErrors> { Err(KernelErrors::EINVAL) }
 	fn getdents(&self, _: &mut u64, _: usize) -> Result<Vec<u8>, KernelErrors> { Err(KernelErrors::EINVAL) }
 	fn set_len(&self, _: usize) -> Result<(), KernelErrors> { Err(KernelErrors::EINVAL) }
+
+	fn on_fd_installed(self: Arc<Self>, _: u64) {
+		self.pty.slave_opened.store(true, Ordering::Release);
+		self.pty.slave_fds.fetch_add(1, Ordering::Release);
+	}
+
+	fn on_fd_removed(self: Arc<Self>, _: u64) {
+		let prev = self.pty.slave_fds.fetch_sub(1, Ordering::AcqRel);
+		if prev == 1 {
+			queue_fd_wake(crate::scheduler::process::BlockedBy::PtyMasterRead { pty_index: self.pty.index });
+		}
+	}
 }
 

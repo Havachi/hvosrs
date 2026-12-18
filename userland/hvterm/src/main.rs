@@ -267,7 +267,10 @@ impl Terminal {
         let mut got = false;
         loop {
             let n = read(self.master_fd, &mut buf);
-            if n <= 0 { break; }
+            if n == 0 {
+                return Err(0);
+            }
+            if n < 0 { break; }
             got = true;
             for &b in &buf[..n as usize] { self.write_byte(b); }
         }
@@ -408,6 +411,7 @@ extern "Rust" fn main(_: isize, _: *const *const u8) -> i32 {
             }
         }
         if let Err(err) = term.pump_pty() {
+            let _ = term.wm.destroy_window(win);
             return err as i32;
         }
         

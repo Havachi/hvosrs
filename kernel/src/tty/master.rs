@@ -1,6 +1,8 @@
 use alloc::{collections::VecDeque, sync::Arc, vec::Vec};
 
-use crate::{errno::KernelErrors, fs::devtmpfs::makedev, scheduler::wake_by_blockedby, tty::pty::{LineDiscipline, Pty}, vfs::{InodeId, Stat, dentry::VfsDentry, file::S_IFCHR, inode::{Inode, NEXT_INO, ReadWait, VfsInodeType}}};
+use core::sync::atomic::Ordering;
+
+use crate::{errno::KernelErrors, fs::devtmpfs::makedev, scheduler::{queue_fd_wake, wake_by_blockedby}, tty::pty::{LineDiscipline, Pty}, vfs::{InodeId, Stat, dentry::VfsDentry, file::S_IFCHR, inode::{Inode, NEXT_INO, ReadWait, VfsInodeType}}};
 pub const TIOCGPTN:   u32 = 0x80045430;
 pub const TIOCGWINSZ: u32 = 0x5413;
 pub const TIOCSWINSZ: u32 = 0x5414;
@@ -43,7 +45,7 @@ impl Inode for PtyMasterInode {
 	fn read_at(self: Arc<Self>, _: u64, buf: &mut [u8]) -> Result<usize, KernelErrors> {
 		let mut q = self.pty.slave_to_master.lock();
 		if q.is_empty() {
-			if !*self.pty.slave_open.lock() {
+			if self.pty.slave_opened.load(Ordering::Acquire) && self.pty.slave_fds.load(Ordering::Acquire) == 0 {
 				return Ok(0);
 			}
 			return Err(KernelErrors::EAGAIN);
@@ -109,6 +111,17 @@ impl Inode for PtyMasterInode {
 	fn statfs(&self) -> Result<crate::vfs::superblock::Statfs, KernelErrors> { Err(KernelErrors::EINVAL) }
 	fn getdents(&self, _: &mut u64, _: usize) -> Result<Vec<u8>, KernelErrors> { Err(KernelErrors::EINVAL) }
 	fn set_len(&self, _: usize) -> Result<(), KernelErrors> { Err(KernelErrors::EINVAL) }
+
+	fn on_fd_installed(self: Arc<Self>, _: u64) {
+		self.pty.master_fds.fetch_add(1, Ordering::Release);
+	}
+
+	fn on_fd_removed(self: Arc<Self>, _: u64) {
+		let prev = self.pty.master_fds.fetch_sub(1, Ordering::AcqRel);
+		if prev == 1 {
+			queue_fd_wake(crate::scheduler::process::BlockedBy::PtySlaveRead { pty_index: self.pty.index });
+		}
+	}
 }
 
 

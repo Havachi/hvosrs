@@ -12,6 +12,7 @@ pub const WM_IOCTL_CLAIM_OWNER: u32 = 0x5700;
 pub const WM_IOCTL_POP_REQUEST: u32 = 0x5701;
 pub const WM_IOCTL_PUSH_EVENT: u32 = 0x5702;
 pub const WM_IOCTL_IS_READY: u32 = 0x5703;
+pub const WM_IOCTL_POP_CLOSED: u32 = 0x5704;
 pub static WM_DEVICE: spin::Once<Arc<WmInode>> = spin::Once::new();
 
 #[derive(Debug, Clone, Copy)]
@@ -39,6 +40,7 @@ pub enum WmEvent {
 #[derive(Debug)]
 pub struct WmClient {
 	pub id: u32,
+	pub fds: u32,
 	pub requests: VecDeque<WmRequest>,
 	pub events: VecDeque<WmEvent>,
 }
@@ -48,6 +50,7 @@ pub struct WmInode {
 	id: InodeId,
 	clients: Mutex<Vec<WmClient>>,
 	next_client_id: AtomicU32,
+	closed: Mutex<VecDeque<ClientId>>,
 }
 
 impl Inode for WmInode {
@@ -166,6 +169,7 @@ impl Inode for WmInode {
 				};
 				cs.push(WmClient {
 					id: WM_CLIENT_ID,
+					fds: 0,
 					requests: VecDeque::new(),
 					events: VecDeque::new(),
 				});
@@ -191,11 +195,27 @@ impl Inode for WmInode {
 				let evt = unsafe { core::ptr::read_unaligned(buf.as_ptr() as *const WmEvent) };
 				self.push_event(arg, evt)
 			}
+			WM_IOCTL_POP_CLOSED => {
+				if buf.len() < 4 {
+					return Err(KernelErrors::EINVAL);
+				}
+				let id = self.closed.lock().pop_front().ok_or(KernelErrors::EAGAIN)?;
+				buf[0..4].copy_from_slice(&id.to_le_bytes());
+				Ok(())
+			}
 			_ => Err(KernelErrors::ENOTTY),
 		}
 	}
 	fn set_len(&self, _: usize) -> Result<(), KernelErrors> {
 		return Err(KernelErrors::EINVAL);
+	}
+
+	fn on_fd_installed(self: Arc<Self>, offset: u64) {
+		self.adjust_fds(offset as u32, true);
+	}
+
+	fn on_fd_removed(self: Arc<Self>, offset: u64) {
+		self.adjust_fds(offset as u32, false);
 	}
 }
 
@@ -208,6 +228,7 @@ impl WmInode {
 		let id = self.next_client_id.fetch_add(1, core::sync::atomic::Ordering::Relaxed);
 		self.clients.lock().push(WmClient {
 			id,
+			fds: 0,
 			requests: VecDeque::new(),
 			events: VecDeque::new(),
 		});
@@ -216,6 +237,30 @@ impl WmInode {
 
 	pub fn close_client(&self, id: ClientId) {
 		self.clients.lock().retain(|c| c.id != id);
+	}
+
+	fn adjust_fds(&self, id: ClientId, install: bool) {
+		if id == WM_CLIENT_ID {
+			return;
+		}
+		let mut cs = self.clients.lock();
+		let Some(pos) = cs.iter().position(|c| c.id == id) else {
+			return;
+		};
+		if install {
+			cs[pos].fds = cs[pos].fds.saturating_add(1);
+			return;
+		}
+		if cs[pos].fds == 0 {
+			return;
+		}
+		cs[pos].fds -= 1;
+		if cs[pos].fds > 0 {
+			return;
+		}
+		cs.remove(pos);
+		drop(cs);
+		self.closed.lock().push_back(id);
 	}
 
 	pub fn pop_request(&self) -> Option<(ClientId, WmRequest)> {
@@ -256,6 +301,7 @@ pub fn wm_device() -> &'static Arc<WmInode> {
 			id: NEXT_INO.fetch_add(1, core::sync::atomic::Ordering::Relaxed),
 			clients: Mutex::new(Vec::new()),
 			next_client_id: AtomicU32::new(1),
+			closed: Mutex::new(VecDeque::new()),
 		 })
 	})
 }

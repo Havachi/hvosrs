@@ -14,7 +14,7 @@ use crate::{arch::x86_64::{
 		new_page_table,
 		switch_pml4
 	},
-	syscall::{SyscallFrame, fork_child_return}}, elf::load_elf, errno::KernelErrors, fs::tty, ksprint, memory::{PAGE_SIZE, USER_HEAP_START, USER_RANGE_END, allocate_n_pages, mmap::VmaMap, pmm::{KERNEL_FRAME_ALLOCATOR, PhysAllocator}, virt_to_phys_dyn, vmm::phys_to_virt}, scheduler::{CURRENT_KSTACK_TOP, CURRENT_PID, MAX_PROCESS, PROCESS_TABLE, Priority, exit_to_user, wake_by_blockedby}, syscalls::push_args_to_user_stack, vfs::{dentry::VfsDentry, file::{VfsFile, VfsFileOpenflags}, inode::VfsInodeType}
+	syscall::{SyscallFrame, fork_child_return}}, elf::load_elf, errno::KernelErrors, fs::tty, ksprint, memory::{PAGE_SIZE, USER_HEAP_START, USER_RANGE_END, allocate_n_pages, mmap::VmaMap, pmm::{KERNEL_FRAME_ALLOCATOR, PhysAllocator}, virt_to_phys_dyn, vmm::phys_to_virt}, scheduler::{CURRENT_KSTACK_TOP, CURRENT_PID, MAX_PROCESS, PROCESS_TABLE, Priority, exit_to_user, flush_fd_wakes, wake_by_blockedby}, syscalls::push_args_to_user_stack, vfs::{dentry::VfsDentry, file::{VfsFile, VfsFileOpenflags}, inode::VfsInodeType}
 };
 
 pub type ProcessId = u32;
@@ -254,7 +254,7 @@ pub fn fork_child_from(parent: &Process, frame: &SyscallFrame) -> Result<Process
 
 	let parent_mm = parent.mm.lock();
 	let child_mm = MmState {
-		fd_table: parent_mm.fd_table.clone(),
+		fd_table: clone_fd_table(&parent_mm.fd_table),
 		heap_start: parent_mm.heap_start,
 		brk: parent_mm.brk,
 		cwd: parent_mm.cwd.clone(),
@@ -491,11 +491,26 @@ pub fn has_waitable_child(parent_pid: ProcessId) -> bool {
 	false
 }
 
+fn clone_fd_table(src: &[Option<VfsFile>; MAX_FD_PER_PROCESS]) -> [Option<VfsFile>; MAX_FD_PER_PROCESS] {
+	let mut out = (*src).clone();
+	for slot in &mut out {
+		if let Some(file) = slot.take() {
+			*slot = Some(file.into_slot());
+		}
+	}
+	out
+}
+
 pub fn reap(pid: ProcessId) {
-	let mut pt = PROCESS_TABLE.lock();
-	let mut wakepipes= false;
-	if let Some(proc) = pt[pid as usize].take().as_mut() {
-		if proc.pid == 0 { drop(pt);return; }
+	let mut closed: Vec<VfsFile> = Vec::new();
+	{
+		let mut pt = PROCESS_TABLE.lock();
+		let Some(proc) = pt[pid as usize].take() else {
+			return;
+		};
+		if proc.pid == 0 {
+			return;
+		}
 		let cr3 = proc.cr3;
 		let shared = pt.iter().flatten().any(|other| other.cr3 == cr3);
 		if !shared {
@@ -507,18 +522,16 @@ pub fn reap(pid: ProcessId) {
 		let last = Arc::strong_count(&proc.mm) == 1;
 		if last {
 			let mut mm = proc.mm.lock();
-			for fd in mm.fd_table.as_mut() {
-				let file = fd.take();
-				if file.is_some() {
-					if file.unwrap().inode.itype() == VfsInodeType::FIFO {
-						wakepipes = true;
-					}
+			for fd in mm.fd_table.iter_mut() {
+				if let Some(file) = fd.take() {
+					closed.push(file);
 				}
 			}
 		}
-
 	}
-	drop(pt);
+	let wakepipes = closed.iter().any(|f| f.inode.itype() == VfsInodeType::FIFO);
+	drop(closed);
+	flush_fd_wakes();
 	if wakepipes {
 		wake_by_blockedby(BlockedBy::Pipe);
 	}

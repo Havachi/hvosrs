@@ -110,7 +110,7 @@ impl WindowManager {
 						ops: Vec::new(),
 						front: Vec::new(),
 						dirty: true,
-						close_btn: Rect::new((x + w.max(50)) - 18, (y + TITLE_BAR_H) - 18, 16, 16),
+						close_btn: Rect::new((x + w.max(50)) - 16, y, 16, 16),
 						pixels: vec![0x696969; cw * ch],
 						has_frame: true,
 						has_titlebar: true,
@@ -242,8 +242,7 @@ impl WindowManager {
 					self.focus(win_id, owner, &mut reply);
 					if self.on_close_btn(win_id, cx, cy) {
 						reply(owner, WmEvent::CloseRequested { id: win_id });
-					}
-					if self.in_title_bar(win_id, cx, cy) {
+					} else if self.in_title_bar(win_id, cx, cy) {
 						let win = self.window_ref(win_id).unwrap();
 						self.drag = Some(DragState {
 							window_id: win_id,
@@ -353,10 +352,10 @@ impl WindowManager {
 		);
 		//Draw the title bar buttons
 		//close btn
-		win.close_btn.set_pos((win.x + win.w) - win.close_btn.w(), (win.y + TITLE_BAR_H) - win.close_btn.h());
+		win.close_btn.set_pos((win.x + win.w) - win.close_btn.w(), win.y);
 		canvas.fill_rect(win.close_btn.x(), win.close_btn.y(), win.close_btn.w(), win.close_btn.h(), Color::red().as_u32());
 		if let Some(icon) = CLOSE_ICON.get() {
-			canvas.draw_image((win.x + win.w) - win.close_btn.w(), (win.y + TITLE_BAR_H) - win.close_btn.h(), icon);
+			canvas.draw_image(win.close_btn.x(), win.close_btn.y(), icon);
 		}
 	}
 
@@ -497,8 +496,28 @@ impl WindowManager {
 
 	fn on_close_btn(&self, id:u32, x:i32, y: i32) -> bool {
 		match self.window_ref(id) {
-			Some(w) => y >= w.close_btn.y() && y < w.close_btn.y() + TITLE_BAR_H && x >= w.close_btn.x() && x < w.close_btn.x() + w.close_btn.w(),
+			Some(w) => {
+				let b = &w.close_btn;
+				b.w() > 0
+					&& b.h() > 0
+					&& x >= b.x()
+					&& x < b.x() + b.w()
+					&& y >= b.y()
+					&& y < b.y() + b.h()
+			}
 			None => false,
+		}
+	}
+
+	pub fn destroy_client(&mut self, client: ClientId) {
+		let ids: Vec<u32> = self
+			.windows
+			.iter()
+			.filter(|w| w.owner == client)
+			.map(|w| w.id)
+			.collect();
+		for id in ids {
+			self.destroy_window(id);
 		}
 	}
 

@@ -1,4 +1,5 @@
 use alloc::{collections::{BTreeMap, VecDeque}, sync::Arc, vec::Vec};
+use core::sync::atomic::{AtomicBool, AtomicU32};
 use spin::Mutex;
 
 use crate::errno::KernelErrors;
@@ -37,8 +38,10 @@ pub struct Pty {
 	pub master_to_slave: Mutex<VecDeque<u8>>,
 	pub slave_to_master: Mutex<VecDeque<u8>>,
 	pub ldisc: Mutex<LineDiscipline>,
-	pub master_open: Mutex<bool>,
-	pub slave_open: Mutex<bool>,
+	pub master_fds: AtomicU32,
+	pub slave_fds: AtomicU32,
+	/// Set once a slave fd has been installed. EOF is only reported after that.
+	pub slave_opened: AtomicBool,
 	pub winsize: Mutex<Winsize>,
 }
 
@@ -49,8 +52,9 @@ impl Pty {
 			master_to_slave: Mutex::new(VecDeque::new()),
 			slave_to_master: Mutex::new(VecDeque::new()),
 			ldisc: Mutex::new(LineDiscipline::new()),
-			master_open: Mutex::new(true),
-			slave_open: Mutex::new(false),
+			master_fds: AtomicU32::new(0),
+			slave_fds: AtomicU32::new(0),
+			slave_opened: AtomicBool::new(false),
 			winsize: Mutex::new(Winsize::new()),
 		}
 	}
