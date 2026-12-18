@@ -212,31 +212,37 @@ impl Canvas {
 		}
 	}
 
-	pub fn read_rect(&self, x: i32, y: i32, dest: &mut [u32; CURSOR_W * CURSOR_H]) {
-		for row in 0..CURSOR_H{
-			for col in 0..CURSOR_W {
+	pub fn read_rect(&self, x: i32, y: i32, w: usize, h: usize, dest: &mut [u32]) {
+		for row in 0..h{
+			for col in 0..w {
+				let saved_i = row * w + col;
+				if saved_i >= dest.len() {
+					return;
+				}
 				let sx = x + col as i32;
 				let sy = y + row as i32;
 				if sx < 0 || sy < 0 || sx >= self.width as i32 || sy >= self.height as i32 {
 					continue;
 				}
 				let screen_i = sy as usize * self.stride + sx as usize;
-				let saved_i = row * CURSOR_W + col;
 				dest[saved_i] = self.buf[screen_i];
 			}
 		}
 	}
 
-	pub fn write_rect(&mut self, x: i32, y: i32, src: &[u32; CURSOR_W * CURSOR_H]) {
-		for row in 0..CURSOR_H{
-			for col in 0..CURSOR_W {
+	pub fn write_rect(&mut self, x: i32, y: i32, w: usize, h: usize, src: &[u32]) {
+		for row in 0..h{
+			for col in 0..w {
+				let saved_i = row * w + col;
+				if saved_i >= src.len() {
+					return;
+				}
 				let sx = x + col as i32;
 				let sy = y + row as i32;
 				if sx < 0 || sy < 0 || sx >= self.width as i32 || sy >= self.height as i32 {
 					continue;
 				}
 				let screen_i = sy as usize * self.stride + sx as usize;
-				let saved_i = row * CURSOR_W + col;
 				self.buf[screen_i] = src[saved_i];
 			}
 		}

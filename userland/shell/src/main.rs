@@ -27,6 +27,7 @@ extern "Rust" fn main(_: isize, _: *const *const u8) -> i32 {
 	let mut env = Env::default();
 	init(&mut env);
 	let mut line_buffer = Vec::with_capacity(1024);
+	let mut draft: Vec<u8> = Vec::with_capacity(1024);
 	let mut cursor = 0usize;
 	print!("{}", env.prompt);
 	loop {
@@ -47,10 +48,22 @@ extern "Rust" fn main(_: isize, _: *const *const u8) -> i32 {
 						write(1, b"\x1b[C");
 					}
 					//up arrow
-					else if dir == b'A' && env.history_cursor < env.history.len() {
+					else if dir == b'A' && env.history_cursor > 0 {
+						if env.history_cursor == env.history.len() {
+							draft.clear();
+							draft.extend_from_slice(&line_buffer);
+						}
+						env.history_cursor -= 1;
+						show_line(&mut line_buffer, &mut cursor, env.history[env.history_cursor].as_bytes());
 					}
 					//down arrow
-					else if dir == b'B' && env.history_cursor > 0 {
+					else if dir == b'B' && env.history_cursor < env.history.len() {
+						env.history_cursor += 1;
+						if env.history_cursor == env.history.len() {
+							show_line(&mut line_buffer, &mut cursor, &draft);
+						} else {
+							show_line(&mut line_buffer, &mut cursor, env.history[env.history_cursor].as_bytes());
+						}
 					}
 				}
 			
@@ -77,8 +90,11 @@ extern "Rust" fn main(_: isize, _: *const *const u8) -> i32 {
 			c = next;
 		}
 		
-		let line = str::from_utf8(&line_buffer).unwrap_or("");
-		env.history.push(line.to_string());
+		if !line_buffer.is_empty() {
+			let line = str::from_utf8(&line_buffer).unwrap_or("");
+			env.history.push(line.to_string());
+		}
+		env.history_cursor = env.history.len();
 		println!();
 		let res = repl(&mut env, &line_buffer);
 
@@ -514,4 +530,21 @@ fn read_event() -> Result<(), i64> {
 pub fn test() -> Result<(), i64> {
 
 	Ok(())
+}
+
+
+fn show_line(line_buffer: &mut Vec<u8>, cursor: &mut usize, src: &[u8]) {
+	move_left(*cursor);
+	let old_len = line_buffer.len();
+	write(1, src);
+	if old_len > src.len() {
+		let extra = old_len - src.len();
+		for _ in 0..extra {
+			write(1, b" ");
+		}
+		move_left(extra);
+	}
+	line_buffer.clear();
+	line_buffer.extend_from_slice(src);
+	*cursor = line_buffer.len();
 }

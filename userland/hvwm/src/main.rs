@@ -71,9 +71,7 @@ extern "Rust" fn main(_: isize, _: *const *const u8) -> i32 {
 	let mut left = false;
 	const FRAME_MS: u64 = 16;
 	wm.compose(&mut canvas);
-	canvas.read_rect(wm.cursor_x(), wm.cursor_y(), &mut wm.under_cursor);
-	wm.under_x = wm.cursor_x();
-	wm.under_y = wm.cursor_y();
+	wm.place_cursor(&mut canvas);
 	wm.draw_cursor(&mut canvas);
 	fb.present(canvas.as_slice());
 	loop {

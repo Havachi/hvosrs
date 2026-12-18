@@ -5,6 +5,8 @@ use crate::{SEEK_SET, VfsFileOpenflags, close, lseek, open, read};
 
 pub mod bmp;
 pub mod png;
+pub mod xcur;
+pub use xcur::{Xcursor, load_xcursor};
 
 use bmp::{BmpDecoder, BmpError};
 use png::PngDecoder;
@@ -109,6 +111,21 @@ impl Image {
 			inner: Mutex::new(ImageInner::Pixels(pixels)),
 		})
 	}
+
+	pub fn from_pixels(w: i32, h: i32, pixels: Vec<u32>) -> Result<Self, ImageError> {
+		if w <= 0 || h <= 0 {
+			return Err(ImageError::Invalid);
+		}
+		let total = (w as usize).checked_mul(h as usize).ok_or(ImageError::Overflow)?;
+		if pixels.len() != total {
+			return Err(ImageError::Invalid);
+		}
+		Ok(Self {
+			w,
+			h,
+			inner: Mutex::new(ImageInner::Pixels(pixels)),
+		})
+	}
 }
 
 pub fn load_image(path: &str) -> Result<Image, ImageError> {
@@ -175,6 +192,19 @@ impl FdGuard {
 			close(fd);
 		}
 		Ok(())
+	}
+
+	pub fn read_u32(&mut self) -> Result<u32, ImageError> {
+		let mut buf = [0u8; 4];
+		let mut got = 0;
+		while got < 4 {
+			let n = self.read_chunk(&mut buf[got..]).map_err(ImageError::Io)?;
+			if n == 0 {
+				return Err(ImageError::UnexpectedEof);
+			}
+			got += n;
+		}
+		Ok(u32::from_le_bytes(buf))
 	}
 }
 

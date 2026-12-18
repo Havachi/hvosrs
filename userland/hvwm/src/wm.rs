@@ -1,6 +1,6 @@
 use alloc::{string::String, vec, vec::Vec};
 use once_cell::race::OnceBox;
-use uhv::{graphics::{Color, Line, Rect, image::{Image, load_image}}, protocol::{Layer, SurfaceType, WmEvent, WmRequest}};
+use uhv::{graphics::{Color, Line, Rect, image::{Image, load_image, load_xcursor}}, protocol::{Layer, SurfaceType, WmEvent, WmRequest}};
 
 use crate::{canvas::Canvas, window::ManagedWindow};
 
@@ -25,19 +25,25 @@ pub struct WindowManager {
 	next_window_id: u32,
 	focused: Option<u32>,
 	drag: Option<DragState>,
-	cursor_x: i32,
-	cursor_y: i32,
 	last_move: Option<(i32, i32)>,
 	prev_left: bool,
 	screen_w: i32,
 	screen_h: i32,
-	pub under_cursor: [u32; CURSOR_W * CURSOR_H],
 	pub under_x: i32,
 	pub under_y: i32,
 	damage_x: i32,
 	damage_y: i32,
 	damage_w: i32,
 	damage_h: i32,
+
+	cursor_x: i32,
+	cursor_y: i32,
+	cursor_image: Option<Image>,
+	cursor_w: usize,
+	cursor_h: usize,
+	cursor_hot_x: i32,
+	cursor_hot_y: i32,
+	pub under_cursor: Vec<u32>,
 }
 
 struct DragState {
@@ -60,29 +66,48 @@ impl WindowManager {
 			)
 		});
 
+		let loaded = load_xcursor("/usr/share/cursors/default", 24).ok();
+		let (cursor_w, cursor_h, cursor_hot_x, cursor_hot_y, cursor_image) = match loaded {
+			Some(cursor) => (
+				cursor.image.w as usize,
+				cursor.image.h as usize,
+				cursor.xhot,
+				cursor.yhot,
+				Some(cursor.image)
+			),
+			None => (CURSOR_W, CURSOR_H, 0,0,None),
+		};
 		Self {
 			windows: Vec::new(),
 			next_window_id: 1,
 			focused: None,
 			drag:None,
-			cursor_x: screen_w / 2,
-			cursor_y: screen_h / 2,
 			last_move: None,
 			prev_left: false,
 			screen_w,
 			screen_h,
-			under_cursor: [0; CURSOR_W * CURSOR_H],
 			under_x: 0,
 			under_y: 0,
 			damage_x: 0,
 			damage_y: 0,
 			damage_w: 0,
 			damage_h: 0,
+			cursor_x: screen_w / 2,
+			cursor_y: screen_h / 2,
+			cursor_image,
+			cursor_w,
+			cursor_h,
+			cursor_hot_x,
+			cursor_hot_y,
+			under_cursor: alloc::vec![0; cursor_w * cursor_h],
 		}
 	}
 	
 	pub fn cursor_x(&self) -> i32 { self.cursor_x }
 	pub fn cursor_y(&self) -> i32 { self.cursor_y }
+	pub fn cursor_origin(&self) -> (i32, i32) {
+		(self.cursor_x - self.cursor_hot_x, self.cursor_y - self.cursor_hot_y)
+	}
 
 	pub fn handle_request<F>(&mut self, client: ClientId, req: WmRequest, mut reply: F)
 	where 
@@ -383,6 +408,27 @@ impl WindowManager {
 	}
 
 	pub fn draw_cursor(&self, canvas: &mut Canvas) {
+		let Some(image) = &self.cursor_image  else {
+			self.draw_line_cursor(canvas);
+			return;
+		};
+		let (ox, oy) = self.cursor_origin();
+		let mut row = alloc::vec![0u32; self.cursor_w];
+		for y in 0..self.cursor_h {
+			if image.read_row(y, &mut row).is_err() {
+				return;
+			}
+			for x in 0..self.cursor_w {
+				let px = row[x];
+				if px >> 24 == 0 {
+					continue;
+				}
+				canvas.put(ox +x as i32, oy + y as i32, px & 0x00FF_FFFF);
+			}
+		}
+	}
+
+	pub fn draw_line_cursor(&self, canvas: &mut Canvas) {
 		let (x,y) = (self.cursor_x, self.cursor_y);
 		let s = 2;
 		let points = [
@@ -406,24 +452,27 @@ impl WindowManager {
 	}
 
 	pub fn place_cursor(&mut self, canvas: &mut Canvas) {
-		canvas.read_rect(self.cursor_x, self.cursor_y, &mut self.under_cursor);
-		self.under_x = self.cursor_x;
-		self.under_y = self.cursor_y;
+		let (x,y) = self.cursor_origin();
+		
+		canvas.read_rect(x, y, self.cursor_w, self.cursor_h, &mut self.under_cursor);
+		self.under_x = x;
+		self.under_y = y;
 		self.draw_cursor(canvas);
 	}
 
 	pub fn move_cursor(&mut self, canvas: &mut Canvas) -> (i32,i32,i32,i32) {
+		let (nx,ny) = self.cursor_origin();
 		let old_x = self.under_x;
 		let old_y = self.under_y;
-		canvas.write_rect(old_x, old_y, &self.under_cursor);
-		canvas.read_rect(self.cursor_x, self.cursor_y, &mut self.under_cursor);
-		self.under_x = self.cursor_x;
-		self.under_y = self.cursor_y;
+		canvas.write_rect(old_x, old_y, self.cursor_w, self.cursor_h, &self.under_cursor);
+		canvas.read_rect(nx,ny, self.cursor_w, self.cursor_h, &mut self.under_cursor);
+		self.under_x = nx;
+		self.under_y = ny;
 		self.draw_cursor(canvas);
-		let x = old_x.min(self.cursor_x);
-		let y = old_y.min(self.cursor_y);
-		let r = old_x.max(self.cursor_x) + CURSOR_W as i32;
-		let b = old_y.max(self.cursor_y) + CURSOR_H as i32;
+		let x = old_x.min(nx);
+		let y = old_y.min(ny);
+		let r = old_x.max(nx) + self.cursor_w as i32;
+		let b = old_y.max(ny) + self.cursor_h as i32;
 		(x, y, r - x, b - y)
 	}
 
@@ -548,7 +597,7 @@ impl WindowManager {
 	pub fn repair(&mut self, canvas: &mut Canvas) -> (i32,i32,i32,i32) {
 		let old_cx = self.under_x;
 		let old_cy = self.under_y;
-		canvas.write_rect(old_cx, old_cy, &self.under_cursor);
+		canvas.write_rect(old_cx, old_cy, self.cursor_w, self.cursor_h, &self.under_cursor);
 
 		let mut extra = [(0i32,0,0,0); 16];
 		let mut n = 0;
@@ -588,8 +637,8 @@ impl WindowManager {
 		}
 		self.place_cursor(canvas);
 
-		let cw = CURSOR_W as i32;
-		let ch = CURSOR_H as i32;
+		let cw = self.cursor_w as i32;
+		let ch = self.cursor_h as i32;
 		x = x.min(old_cx).min(self.under_x);
 		y = y.min(old_cy).min(self.under_y);
 		right = right.max(old_cx + cw).max(self.under_x + cw);
