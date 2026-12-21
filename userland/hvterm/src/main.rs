@@ -1,9 +1,9 @@
 #![no_std]
 #![no_main]
 extern crate alloc;
-use uhv::{ioctl::{TIOCGPTN, TIOCSWINSZ}, protocol::WmEvent, *};
+use uhv::{graphics::Color, ioctl::{TIOCGPTN, TIOCSWINSZ}, protocol::WmEvent, *};
 
-pub const BACKGROUND_COLOR: u32 = 0x262427;
+pub const BACKGROUND_COLOR: u32 = 0x0f0f0f;
 pub const FOREGROUND_COLOR: u32 = 0xfcfcfa;
 
 
@@ -214,7 +214,7 @@ impl Terminal {
 		if self.need_clear {
 			let w = COLS as i32 * FONT_W;
 			let h = ROWS as i32 * FONT_H;
-	        self.wm.fill_rect(self.win, 0, 0, w + 2*PAD, h+2*PAD, BACKGROUND_COLOR)?;
+	        self.wm.fill_rect(self.win, 0, 0, w + 2*PAD, h+2*PAD, Color::from_u32(BACKGROUND_COLOR).with_alpha(0x0a))?;
 			self.need_clear = false;
 		}
 
@@ -224,7 +224,7 @@ impl Terminal {
 				continue;
 			}
 			let y = PAD + row as i32 * FONT_H;
-			self.wm.fill_rect(self.win, PAD, y, COLS as i32 * FONT_W, FONT_H, BACKGROUND_COLOR)?;
+			self.wm.fill_rect(self.win, PAD, y, COLS as i32 * FONT_W, FONT_H, Color::from_u32(BACKGROUND_COLOR).with_alpha(0x0a))?;
 			let line = &self.grid[row];
 			let end = line.iter().rposition(|c| c.ch != b' ').map(|i| i + 1).unwrap_or(0);
 			let mut i = 0;

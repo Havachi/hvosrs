@@ -6,6 +6,7 @@ pub mod fb;
 pub mod window;
 
 extern crate alloc;
+use alloc::vec::Vec;
 use uhv::{display::{FbFixScreenInfo, FbVarScreenInfo}, ioctl::{WM_IOCTL_CLAIM_OWNER, WM_IOCTL_POP_CLOSED, WM_IOCTL_POP_REQUEST, WM_IOCTL_PUSH_EVENT}, protocol::{WmEvent, WmRequest}, *};
 
 use crate::{canvas::Canvas, fb::Framebuffer, window::ManagedWindow, wm::WindowManager};
@@ -74,6 +75,8 @@ extern "Rust" fn main(_: isize, _: *const *const u8) -> i32 {
 	wm.place_cursor(&mut canvas);
 	wm.draw_cursor(&mut canvas);
 	fb.present(canvas.as_slice());
+
+
 	loop {
 		let frame_start = mono_ms();
 		loop {

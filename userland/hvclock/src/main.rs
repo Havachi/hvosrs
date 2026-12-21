@@ -1,7 +1,7 @@
 #![no_std]
 #![no_main]
 extern crate alloc;
-use uhv::{protocol::WmEvent, *};
+use uhv::{graphics::Color, protocol::WmEvent, time::fmt_hms_buf, *};
 
 
 #[unsafe(no_mangle)]
@@ -11,62 +11,39 @@ extern "Rust" fn main(_: isize, _: *const *const u8) -> i32 {
 		return -1;
 	};
 
-	let Ok(win) = wm.create_window(50, 50, 200, 140, b"hvclock\0") else {
+	let Ok(win) = wm.create_window(50, 50, 100, 55, b"hvclock\0") else {
 		return -1;
 	};
-	
-	let mut dt = SysTime {
-		millis: 0,
-	};
-	sys_clock_gettime(0, &mut dt);
-	let mut timebuf = [0u8;32];
+	let _=  wm.fill_rect(win, 0, 0, 100, 50, 0xA0A0A0);
 	loop {
-		let text: &[u8] = fmt_hms_buf(dt.millis, &mut timebuf);
-		if wm.fill_rect(win, 0, 0, 200, 140-16, 0x696969).is_err(){
-			break;
-		};
-		if wm.fill_rect(win, ((200 - (16*text.len() as i32)) / 2) - 5, ((140-16)/2-8)- 5, 5 + (16*text.len() as i32) + 5 , 10 + 16, 0x0).is_err(){
-			break;
-		}
-		if wm.draw_text(win, (200 - (16*text.len() as i32)) / 2, (140-16)/2-8, text, 0xfcfcfa, 2).is_err() {
-			break;
-		}
-		let _ = wm.present(win);
-		nanosleep(0,50_000_000);
-		sys_clock_gettime(0, &mut dt);
+		let _ = update_clock(&mut wm, win);
 		match wm.poll_event() {
 			Ok(Some(WmEvent::CloseRequested { .. })) => break,
 			Ok(_) => {},
 			Err(_) => break,
 		}
+		nanosleep(0, 50_000_000);
 	}
 	let _ = wm.destroy_window(win);
 	0
 }
 
-pub fn fmt_hms_buf(millis: u64, out: &mut [u8]) -> &[u8] {
-    let day_secs = (millis / 1_000) % 86_400;
-    let hours = (day_secs / 3_600) as u8;
-    let mins = ((day_secs % 3_600) / 60) as u8;
-    let secs = (day_secs % 60) as u8;
+fn update_clock(wm: &mut WmConnection, win: WindowId) -> Result<(), i64> {
 
-    let mut pos = 0;
-
-    for &b in &[
-        b'0' + (hours / 10),
-        b'0' + (hours % 10),
-        b':',
-        b'0' + (mins / 10),
-        b'0' + (mins % 10),
-        b':',
-        b'0' + (secs / 10),
-        b'0' + (secs % 10),
-    ] {
-        if pos < out.len() {
-            out[pos] = b;
-            pos += 1;
-        }
-    }
-
-    &out[..pos]
+	let lx = 0;
+	let ly = 0;
+	let w = 100;
+	let h = 40;
+	let mut dt = SysTime{ millis: 0 };
+	sys_clock_gettime(0, &mut dt);
+	let mut timebuf = [0u8;32];
+	let text = fmt_hms_buf(dt.millis, &mut timebuf);
+	let base = Color::from_u32(0xa0a0a0);
+	wm.fill_rect(win, lx+3, ly+3, w-6, h-6, base.darken(15).as_u32())?;
+	wm.fill_rect(win, lx+4, ly+4, w-8, h-8, base.darken(10).as_u32())?;
+	let tx = lx + w / 2 - text.len() as i32 * 4;
+	let ty = ly + h / 2 - 4;
+	wm.draw_text(win, tx, ty, text, 0xFFFFFF, 1)?;
+	wm.present(win)?;
+	Ok(())
 }

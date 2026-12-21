@@ -208,6 +208,10 @@ impl WmConnection {
         }))
 	}
 
+	pub fn plot(&mut self, win: WindowId, x: i32, y: i32, color: u32) -> Result<(), i64> {
+		self.send(&WmRequest::Plot { id: win, x, y, color })
+	}
+
 	fn send(&mut self, req: &WmRequest) -> Result<(), i64> {
 		let bytes = unsafe {
 			core::slice::from_raw_parts(

@@ -20,30 +20,14 @@ pub struct ManagedWindow {
 	pub pixels: Vec<u32>,
 	pub has_frame: bool,
 	pub has_titlebar: bool,
+	pub has_alpha: bool,
 	pub surface_type: SurfaceType,
 	pub layer: Layer,
+	pub blur_radius: usize,
 }
 
 impl ManagedWindow {
-	pub fn new_root(screen_width: i32, screen_height: i32) -> Self {
-		Self {
-			id: 0,
-			owner: 0,
-			x: 0,
-			y: 0,
-			w: screen_width,
-			h: screen_height,
-			title: String::new(), 
-			color: 0x0a0a0a,
-			ops: Vec::new(),
-			front: Vec::new(),
-			dirty: false,
-			close_btn: Rect::new(0, 0, 0, 0),
-			pixels: Vec::new(),
-			has_frame: false,
-			has_titlebar: false,
-			surface_type: SurfaceType::Desktop,
-			layer: Layer::Desktop,
-		}
+	pub fn as_rect(&self) -> Rect {
+		Rect::new(self.x, self.y, self.w, self.h)
 	}
 }

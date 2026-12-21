@@ -1,8 +1,7 @@
 use alloc::vec;
 use alloc::vec::Vec;
-use uhv::graphics::{Color, font_8x8_glyph, image::Image};
+use uhv::graphics::{Color, Rect, font_8x8_glyph, image::Image};
 
-use crate::wm::{CURSOR_H, CURSOR_W};
 pub struct Canvas {
 	pub width: usize,
 	pub height: usize,
@@ -21,7 +20,7 @@ impl Canvas {
 	}
 
 	pub fn from_buf(width: usize, height: usize, buf: Vec<u32>) -> Self {
-		Self { width, height, stride: width, buf }
+		Self { width, height, stride: width, buf}
 	}
 
 	pub fn into_buf (self) -> Vec<u32> {
@@ -259,9 +258,8 @@ impl Canvas {
 		let y1 = (dy + sh as i32).min(clip_y + clip_h);
 		if x0 >= x1 || y0 >= y1 { return; }
 		for sy in y0..y1 {
-			if sy < 0 || sy as usize >= self.height { return; }
+			if sy < 0 || sy as usize >= self.height { continue; }
 			let row = (sy - dy) as usize;
-			let col = (x0 - dx) as usize;
 			let mut len = (x1 - x0) as usize;
 			let mut dest_x = x0;
 			if dest_x < 0 {
@@ -281,6 +279,45 @@ impl Canvas {
 				.copy_from_slice(&src[src_off..src_off + len]);
 		}
 	}
+
+	pub fn blit_clipped_alpha(
+		&mut self, dx: i32, dy: i32, src: &[u32], sw: usize, sh: usize,
+		clip_x: i32, clip_y: i32, clip_w: i32, clip_h: i32,
+	) {
+		if sw == 0 || sh == 0 || clip_w <= 0 || clip_h <= 0 { return; }
+		let x0 = dx.max(clip_x);
+		let y0 = dy.max(clip_y);
+		let x1 = (dx + sw as i32).min(clip_x + clip_w);
+		let y1 = (dy + sh as i32).min(clip_y + clip_h);
+		if x0 >= x1 || y0 >= y1 { return; }
+		for sy in y0..y1 {
+			if sy < 0 || sy as usize >= self.height { continue; }
+			let row = (sy - dy) as usize;
+			let mut len = (x1 - x0) as usize;
+			let mut dest_x = x0;
+			if dest_x < 0 {
+				let skip = (-dest_x) as usize;
+				if skip >= len { continue; }
+				len -= skip;
+				dest_x = 0;
+			}
+			if dest_x as usize >= self.width { continue; }
+			if dest_x as usize + len > self.width {
+				len = self.width - dest_x as usize;
+			}
+			let src_col = (dest_x - dx) as usize;
+			let src_off = row * sw + src_col;
+			let dst_off = sy as usize * self.stride + dest_x as usize;
+
+			let dst_slice = &mut self.buf[dst_off..dst_off + len];
+			let src_slice = &src[src_off..src_off+len];
+			for (d, &s) in dst_slice.iter_mut().zip(src_slice.iter()) {
+				*d = blend_argb_straight(s, *d)
+			}
+		}
+	}
+
+	
 
 	pub fn draw_image(&mut self, x: i32, y: i32, image: &Image) {
 		if image.w <= 0 || image.h <= 0 {
@@ -324,6 +361,120 @@ impl Canvas {
 			let dst_off = (dest_y0 as usize + i) * self.stride + dx0 as usize;
 			self.buf[dst_off..dst_off + len].copy_from_slice(&row[sx0..sx0 + len]);
 		}
-	} 
+	}
+
+	pub fn box_blur_region(
+		&mut self,
+		rect: Rect,
+		radius: usize,
+		scratch: &mut Vec<u32>,
+	) {
+		if radius == 0 || rect.w() == 0 || rect.h() == 0 || self.width == 0 || self.height == 0 {
+			return;
+		}
+
+		let x0 = rect.x().clamp(0, self.width as i32) as usize;
+		let y0 = rect.y().clamp(0, self.height as i32) as usize;
+		let x1 = (rect.x() + rect.w() as i32).clamp(0, self.width as i32) as usize;
+		let y1 = (rect.y() + rect.h() as i32).clamp(0, self.height as i32) as usize;
+		if x0 >= x1 || y0 >= y1 {
+			return;
+		}
+
+		let w = x1 - x0;
+		let h = y1 - y0;
+		scratch.resize(w * h, 0);
+
+		let r = radius as isize;
+		let win_len = (2 * r + 1) as u32;
+		let max_x = (w as isize) - 1;
+
+		for y in 0..h {
+			let row_off = (y0 + y) * self.stride + x0;
+			let mut sum_r = 0u32;
+			let mut sum_g = 0u32;
+			let mut sum_b = 0u32;
+
+			for kx in -r..=r {
+				let sx = kx.clamp(0, max_x) as usize;
+				let p = self.buf[row_off + sx];
+				sum_r += (p >> 16) & 0xFF;
+				sum_g += (p >> 8) & 0xFF;
+				sum_b += p & 0xFF;
+			}
+
+			for x in 0..w {
+				scratch[y * w + x] = 0xFF00_0000
+					| ((sum_r / win_len) << 16)
+					| ((sum_g / win_len) << 8)
+					| (sum_b / win_len);
+
+				let add_x = (x as isize + r + 1).clamp(0, max_x) as usize;
+				let sub_x = (x as isize - r).clamp(0, max_x) as usize;
+				let p_add = self.buf[row_off + add_x];
+				let p_sub = self.buf[row_off + sub_x];
+
+				sum_r = sum_r + ((p_add >> 16) & 0xFF) - ((p_sub >> 16) & 0xFF);
+				sum_g = sum_g + ((p_add >> 8) & 0xFF) - ((p_sub >> 8) & 0xFF);
+				sum_b = sum_b + (p_add & 0xFF) - (p_sub & 0xFF);
+			}
+		}
+
+		let max_y = (h as isize) - 1;
+		for x in 0..w {
+			let mut sum_r = 0u32;
+			let mut sum_g = 0u32;
+			let mut sum_b = 0u32;
+
+			for ky in -r..=r {
+				let sy = ky.clamp(0, max_y) as usize;
+				let p = scratch[sy * w + x];
+				sum_r += (p >> 16) & 0xFF;
+				sum_g += (p >> 8) & 0xFF;
+				sum_b += p & 0xFF;
+			}
+
+			for y in 0..h {
+				let dst_off = (y0 + y) * self.stride + (x0 + x);
+				self.buf[dst_off] = 0xFF00_0000
+					| ((sum_r / win_len) << 16)
+					| ((sum_g / win_len) << 8)
+					| (sum_b / win_len);
+
+				let add_y = (y as isize + r + 1).clamp(0, max_y) as usize;
+				let sub_y = (y as isize - r).clamp(0, max_y) as usize;
+				let p_add = scratch[add_y * w + x];
+				let p_sub = scratch[sub_y * w + x];
+
+				sum_r = sum_r + ((p_add >> 16) & 0xFF) - ((p_sub >> 16) & 0xFF);
+				sum_g = sum_g + ((p_add >> 8) & 0xFF) - ((p_sub >> 8) & 0xFF);
+				sum_b = sum_b + (p_add & 0xFF) - (p_sub & 0xFF);
+			}
+		}
+	}
 }
+
+#[inline]
+fn div255(x:u32) -> u32 {
+	let t = x + 128;
+	(t + (t >> 8)) >> 8
+}
+
+pub fn blend_argb_straight(src: u32, dst: u32) -> u32 {
+	let a = (src >> 24) & 0xFF;
+	if a == 0 { return dst;}
+	if a == 255 { return src; }
+	let inv_a = 255 - a;
+	let rb_src = src & 0x00FF_00FF;
+	let rb_dst = dst & 0x00FF_00FF;
+	let rb = rb_src * a + rb_dst * inv_a + 0x0080_0080;
+	let rb = (rb + ((rb >> 8) & 0x00FF_00FF)) >> 8 & 0x00FF_00FF;
+
+	let ag_src = (src >> 8) & 0x00FF_00FF;
+	let ag_dst = (dst >> 8) & 0x00FF_00FF;
+	let ag = ag_src * a + ag_dst * inv_a + 0x0080_0080;
+	let ag = (ag + ((ag >> 8) & 0x00FF_00FF)) >> 8 & 0x00FF_00FF;
+	(ag << 8) | rb
+}
+
 

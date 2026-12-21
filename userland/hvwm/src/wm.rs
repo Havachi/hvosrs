@@ -2,7 +2,7 @@ use alloc::{string::String, vec, vec::Vec};
 use once_cell::race::OnceBox;
 use uhv::{graphics::{Color, Line, Rect, image::{Image, load_image, load_xcursor}}, protocol::{Layer, SurfaceType, WmEvent, WmRequest}};
 
-use crate::{canvas::Canvas, window::ManagedWindow};
+use crate::{canvas::{Canvas}, window::ManagedWindow};
 
 const TITLE_BAR_H: i32 = 16;
 const TITLE_PAD_X: i32 = 4;
@@ -16,6 +16,7 @@ pub enum DrawOp {
 	FillRect { x: i32, y: i32, w: i32, h: i32, color: u32 },
 	DrawText { x: i32, y: i32, text:[u8;128], color: u32, scale: u32 },
 	DrawLine { x0: i32, y0: i32, x1: i32, y1: i32, w:u32, color: u32 },
+	Plot { x: i32, y: i32, color: u32 },
 	Blit { x: i32, y: i32, w: u32, pixels: [u32; 32] }
 }
 
@@ -119,8 +120,6 @@ impl WindowManager {
 				let id = self.next_window_id;
 				self.next_window_id += 1;
 
-
-
 				let win = if surface_type == SurfaceType::Normal {
 					let cw = w as usize;
 					let ch = (h - TITLE_BAR_H) as usize;
@@ -131,18 +130,20 @@ impl WindowManager {
 						w: w.max(50),
 						h: h.max(TITLE_BAR_H + 10),
 						title,
-						color: 0x696969,
+						color: 0xFF000000,
 						ops: Vec::new(),
 						front: Vec::new(),
 						dirty: true,
 						close_btn: Rect::new((x + w.max(50)) - 16, y, 16, 16),
-						pixels: vec![0x696969; cw * ch],
+						pixels: vec![0xFF000000; cw * ch],
 						has_frame: true,
 						has_titlebar: true,
+						has_alpha: false,
 						surface_type: surface_type,
 						layer: layer,
+						blur_radius: 0,
 					}
-				} else if surface_type == SurfaceType::Desktop || surface_type == SurfaceType::Panel {
+				} else if surface_type == SurfaceType::Desktop {
 					ManagedWindow {
 						id,
 						owner: client,
@@ -150,16 +151,39 @@ impl WindowManager {
 						w: w,
 						h: h,
 						title,
-						color: 0x0a0a0a,
+						color: 0xFFa0a0a0,
 						ops: Vec::new(),
 						front: Vec::new(),
 						dirty: true,
 						close_btn: Rect::new(0,0,0,0),
-						pixels: vec![0x0a0a0a; (w * h) as usize],
+						pixels: vec![0xFFa0a0a0; (w * h) as usize],
 						has_frame: false,
 						has_titlebar: false,
+						has_alpha: false,
 						surface_type: surface_type,
 						layer: layer,
+						blur_radius: 0,
+					}
+				} else if surface_type == SurfaceType::Panel {
+					ManagedWindow {
+						id,
+						owner: client,
+						x,y,
+						w: w,
+						h: h,
+						title,
+						color: 0x7fa0a0a0,
+						ops: Vec::new(),
+						front: Vec::new(),
+						dirty: true,
+						close_btn: Rect::new(0,0,0,0),
+						pixels: vec![0x7fa0a0a0; (w * h) as usize],
+						has_frame: false,
+						has_titlebar: false,
+						has_alpha: true,
+						surface_type: surface_type,
+						layer: layer,
+						blur_radius: 0,
 					}
 				} else {
 					ManagedWindow {
@@ -169,16 +193,18 @@ impl WindowManager {
 						w: w,
 						h: h,
 						title,
-						color: 0x0a0a0a,
+						color: 0xFFa0a0a0,
 						ops: Vec::new(),
 						front: Vec::new(),
 						dirty: true,
 						close_btn: Rect::new(0,0,0,0),
-						pixels: vec![0x0a0a0a; (w * h) as usize],
+						pixels: vec![0xFFa0a0a0; (w * h) as usize],
 						has_frame: false,
 						has_titlebar: false,
+						has_alpha: false,
 						surface_type: surface_type,
 						layer: layer,
+						blur_radius: 0,
 					}
 				};
 
@@ -229,6 +255,14 @@ impl WindowManager {
 				if let Some(win) = self.window_mut(id) {
 					if win.owner == client {
 						win.ops.push(DrawOp::DrawLine { x0, y0, x1, y1, w, color });
+						win.dirty = true;
+					}
+				}
+			}
+			WmRequest::Plot { id, x, y, color } => {
+				if let Some(win) = self.window_mut(id) {
+					if win.owner == client {
+						win.ops.push(DrawOp::Plot { x, y, color });
 						win.dirty = true;
 					}
 				}
@@ -347,32 +381,51 @@ impl WindowManager {
 	}
 
 	fn draw_window(canvas: &mut Canvas, win: &mut ManagedWindow, clip: Option<(i32, i32, i32, i32)>) {
+		let (cx, cy, cw, ch_clip) = clip.unwrap_or((0,0, canvas.width as i32, canvas.height as i32));
 		if win.surface_type == SurfaceType::Normal {
 			let ch = (win.h - TITLE_BAR_H).max(0) as usize;
-			canvas.blit(win.x, win.y + TITLE_BAR_H, &win.pixels, win.w.max(0) as usize, ch);
+			if win.has_alpha {
+				canvas.blit_clipped_alpha(
+					win.x, win.y + TITLE_BAR_H, &win.pixels,
+					win.w.max(0) as usize, ch, cx, cy, cw, ch_clip
+				);
+			} else {
+				canvas.blit_clipped(
+					win.x, win.y + TITLE_BAR_H, &win.pixels,
+					win.w.max(0) as usize, ch,
+					cx, cy, cw, ch_clip,
+          	  );
+			}
 			Self::draw_title_bar(canvas, win);
 			Self::draw_frame(canvas, win);
-		} else if let Some((cx,cy,cw,ch)) = clip {
-			canvas.blit_clipped(
-				win.x, win.y, &win.pixels,
-				win.w.max(0) as usize, win.h.max(0) as usize,
-				cx,cy,cw,ch,
-			);
 		} else {
-			canvas.blit(win.x, win.y, &win.pixels, win.w.max(0) as usize, win.h.max(0) as usize);
+			if win.has_alpha {
+				canvas.blit_clipped_alpha(
+					win.x, win.y, &win.pixels,
+					win.w.max(0) as usize, win.h.max(0) as usize,
+					cx, cy, cw, ch_clip
+				);
+			} else {
+				canvas.blit_clipped(
+					win.x, win.y, &win.pixels,
+					win.w.max(0) as usize, win.h.max(0) as usize,
+					cx,cy,cw,ch_clip,
+				);
+			}
+
 		}
 		win.dirty = false;
 	}
 
 	fn draw_title_bar(canvas: &mut Canvas, win: &mut ManagedWindow) {
-		let tb = lighten(win.color, 5);
+		let tb = Color::from_u32(0x2b2b2b).with_alpha(0x7F);
 		canvas.fill_rect(win.x, win.y, win.w, TITLE_BAR_H, tb);
 		//Window title
 		canvas.draw_str(
 			&win.title,
 			win.x + TITLE_PAD_X,
 			win.y + (TITLE_BAR_H - 8) / 2,
-			Color::black().as_u32(),
+			Color::white().with_alpha(0xFF),
 			1,
 		);
 		//Draw the title bar buttons
@@ -669,6 +722,9 @@ impl WindowManager {
 						client.put(*x + i as i32, *y, pixels[i as usize]);
 					}
 				}
+				DrawOp::Plot { x, y, color } => {
+					client.put(*x, *y, *color);
+				},
 			}
 		}
 		win.pixels = client.into_buf();
@@ -719,7 +775,6 @@ fn draw_line_op(canvas: &mut Canvas, ox: i32, oy: i32, op: &DrawOp) {
 		).with_color(Color::from_u32(*color)).with_width(*w);
 		canvas.draw_line(&line)
 	}
-
 }
 
 fn rect_overlap(ax: i32, ay: i32, aw: i32, ah: i32, bx: i32, by: i32, bw: i32, bh: i32) -> bool {

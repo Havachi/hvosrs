@@ -1,0 +1,4 @@
+[Desktop Entry]
+Name=WmTest
+Exec=/bin/wmtest
+Terminal=false

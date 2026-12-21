@@ -13,10 +13,10 @@ pub struct Color {
 }
 
 impl Color {
-	pub fn new(r:u8,g:u8,b:u8) -> Self {
+	pub const fn new(r:u8,g:u8,b:u8) -> Self {
 		Self { r, g, b }
 	}
-	pub fn from_u32(value: u32) -> Self {
+	pub const fn from_u32(value: u32) -> Self {
 		Self {
 			r: ((value >> 16) & 0xFF) as u8,
 			g: ((value >> 8) & 0xFF) as u8,
@@ -30,16 +30,24 @@ impl Color {
 	pub const fn blue() -> Self {Self {r:0,g:0,b:0xff}}
 	pub const fn fun() -> Self {Self {r:146,g:131,b:156}}
 
-	pub fn as_u32(&self) -> u32 {
+	pub const fn as_u32(&self) -> u32 {
 		(self.r as u32) << 16 | (self.g as u32) << 8 | (self.b as u32)
+	}
+	pub const fn with_alpha(self, alpha: u8) -> u32 {
+		((alpha as u32) << 24) | self.as_u32()
+	}
+
+	const fn div100_round_u16(x: u16) -> u8 {
+		((x + 50) / 100) as u8
 	}
 
 	pub const fn darken(&self, amount: u8) -> Self {
 		let a = if amount > 100 { 100 } else { amount } as u16;
+		let inv = 100 - a;
 		Self {
-			r: ((self.r as u16 * (100 - a)) / 100) as u8,
-			g: ((self.g as u16 * (100 - a)) / 100) as u8,
-			b: ((self.b as u16 * (100 - a)) / 100) as u8,
+			r: Self::div100_round_u16(self.r as u16 * inv),
+			g: Self::div100_round_u16(self.g as u16 * inv),
+			b: Self::div100_round_u16(self.b as u16 * inv),
 		}
 	}
 
