@@ -11,7 +11,7 @@ extern "Rust" fn main(_: isize, _: *const *const u8) -> i32 {
 		return -1;
 	};
 
-	let Ok(win) = wm.create_window(50, 50, 100, 55, b"hvclock\0") else {
+	let Ok(win) = wm.create_window(50, 50, 100, 63, b"hvclock\0") else {
 		return -1;
 	};
 	let _=  wm.fill_rect(win, 0, 0, 100, 50, 0xA0A0A0);

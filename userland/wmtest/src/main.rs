@@ -6,7 +6,7 @@ use spin::Mutex;
 use uhv::{protocol::WmEvent, *};
 
 const WIN_W: i32 = 200;
-const WIN_H: i32 = 200;
+const WIN_H: i32 = 208;
 
 static PLOT_HIST: Mutex<VecDeque<i32>> = Mutex::new(VecDeque::new()); 
 

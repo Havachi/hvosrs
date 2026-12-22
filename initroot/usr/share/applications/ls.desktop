@@ -1,0 +1,4 @@
+[Desktop Entry]
+Name=ls
+Exec=/bin/ls
+Terminal=true

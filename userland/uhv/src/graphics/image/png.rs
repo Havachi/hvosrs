@@ -493,8 +493,7 @@ fn expand_pixels(
 }
 
 fn pack(r: u8, g: u8, b: u8, a: u8) -> u32 {
-	let a = if a == 255 { 0 } else { a as u32 };
-	(a << 24) | ((r as u32) << 16) | ((g as u32) << 8) | (b as u32)
+	((a as u32) << 24) | ((r as u32) << 16) | ((g as u32) << 8) | (b as u32)
 }
 
 fn unfilter(filter: u8, bpp: usize, cur: &mut [u8], prev: &[u8]) -> Result<(), ImageError> {

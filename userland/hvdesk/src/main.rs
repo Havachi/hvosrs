@@ -4,20 +4,15 @@ extern crate alloc;
 
 use alloc::{string::String, vec::Vec};
 use uhv::{
-    graphics::{Color, Rect, image::load_image},
-    protocol::WmEvent,
-    screen::Screen,
-    time::fmt_hms_buf,
-    *,
+    graphics::{Color, DEFAULT_OSPALETTE, Rect, image::load_image}, protocol::WmEvent, screen::Screen, time::fmt_hms_buf, *,
 };
 
 // ---- Constants -------------------------------------------------------------
 
-const PANEL_COLOR: u32 = 0x7F666666;
-const TASKBAR_BASE_COLOR: u32 = 0xB3202020;
+const TASKBAR_BASE_COLOR: u32 = DEFAULT_OSPALETTE.panel.as_u32_with_alpha();
 const TASKBAR_ALPHA: u8 = 0xB3;
 const TASKBAR_TEXT_COLOR: u32 = 0xFFFF_FFFF;
-const TASKBAR_HEIGHT: i32 = 30;
+const TASKBAR_HEIGHT: i32 = 36;
 const CLOCK_PREF_W: i32 = 8 * CHAR_W + 16;
 const GAP: i32 = 4;
 
@@ -75,6 +70,7 @@ extern "Rust" fn main(_: isize, _: *const *const u8) -> i32 {
                         bar.on_click(&mut wm, id, x, y);
                     }
                 }
+                Ok(Some(_)) => {},
                 Ok(_) => break,
                 Err(_) => {
                     destroy_desk(&mut wm, desktop_id, &bar);
@@ -275,15 +271,16 @@ impl Taskbar {
                     let by = ly + 3;
                     let bw = w - 4;
                     let bh = h - 6;
-                    let color = if *pressed { base.darken(40) } else { base };
-                    wm.fill_rect(self.id, bx, by, bw + 2, bh + 2, base.darken(40).with_alpha(TASKBAR_ALPHA))?;
-                    wm.fill_rect(self.id, bx - 1, by - 1, bw + 1, bh + 1, base.lighten(40).with_alpha(TASKBAR_ALPHA))?;
-                    wm.fill_rect(self.id, bx, by, bw, bh, color.with_alpha(TASKBAR_ALPHA))?;
+                    let color = if *pressed {
+                        DEFAULT_OSPALETTE.border_focused.as_u32_with_alpha()
+                    } else {
+                        DEFAULT_OSPALETTE.menu_row.as_u32_with_alpha()
+                    };
+                    wm.fill_rect(self.id, bx, by, bw, bh, color)?;
                     draw_centered_text(wm, self.id, lx, ly, w, h, b"Start")?;
                 }
                 BarItemKind::Spacer => {}
                 BarItemKind::Clock => {
-                    // Background only; the time is painted by `redraw_clock`.
                     draw_clock_face(wm, self.id, lx, ly, w, h, base)?;
                 }
             }
@@ -300,7 +297,7 @@ impl Taskbar {
         let ly = slot.rect.y() - self.y;
         let w = slot.rect.w();
         let h = slot.rect.h();
-        let base = Color::from_u32(TASKBAR_BASE_COLOR);
+        let base = Color::from_u32(DEFAULT_OSPALETTE.panel.as_u32_with_alpha());
 
         draw_clock_face(wm, self.id, lx, ly, w, h, base)?;
 
@@ -308,6 +305,7 @@ impl Taskbar {
         let _ = sys_clock_gettime(0, &mut dt);
         let mut timebuf = [0u8; 32];
         let text = fmt_hms_buf(dt.millis, &mut timebuf);
+
         draw_centered_text(wm, self.id, lx, ly, w, h, text)?;
 
         wm.present(self.id)?;
@@ -327,6 +325,8 @@ impl Taskbar {
         if let Some(f) = slot.on_click {
             f(wm, slot);
         }
+        let _ = self.draw(wm);
+        let _ = wm.present(self.id);
     }
 
     /// Returns `true` if the click landed on the currently-open start menu.
@@ -368,8 +368,7 @@ fn draw_clock_face(
     h: i32,
     base: Color,
 ) -> Result<(), i64> {
-    wm.fill_rect(win, lx + 3, ly + 3, w - 6, h - 6, base.darken(15).with_alpha(TASKBAR_ALPHA))?;
-    wm.fill_rect(win, lx + 4, ly + 4, w - 8, h - 8, base.darken(10).with_alpha(TASKBAR_ALPHA))?;
+    let _ = wm.fill_rect(win, lx, ly, w, h, base.as_u32_with_alpha());
     Ok(())
 }
 
@@ -397,7 +396,7 @@ pub fn toggle_start_menu(wm: &mut WmConnection, item: &mut TaskbarItem) {
     }
 
     *entries = scan_app();
-    let menu_h = (8 + entries.len() as i32 * MENU_ROW).min(MENU_MIN_H);
+    let menu_h = (8 + entries.len() as i32 * MENU_ROW).max(MENU_MIN_H);
 
     // `item.rect` is screen-space, so the popup's bottom edge is
     // `item.rect.y()` and it extends upward by `menu_h`. This is the
@@ -406,21 +405,12 @@ pub fn toggle_start_menu(wm: &mut WmConnection, item: &mut TaskbarItem) {
         return;
     };
 
-    let base = Color::from_u32(TASKBAR_BASE_COLOR);
+    let base = Color::from_u32(DEFAULT_OSPALETTE.menu.as_u32_with_alpha());
     let _ = wm.fill_rect(id, 0, 0, MENU_W, menu_h, base.with_alpha(0xDF));
     for (i, entry) in entries.iter().enumerate() {
         let y = i as i32 * MENU_ROW + MENU_TOP_PAD;
-        let _ = wm.draw_button(
-            id,
-            4,
-            y,
-            MENU_W - 8,
-            MENU_ROW - 4,
-            base.darken(10).with_alpha(TASKBAR_ALPHA),
-            &entry.label,
-            TASKBAR_TEXT_COLOR,
-            1,
-        );
+        let _ = wm.fill_rect(id, 4, y, MENU_W - 8, MENU_ROW - 4, DEFAULT_OSPALETTE.menu_row.as_u32_with_alpha());
+        let _ = wm.draw_text(id, 12, y + CHAR_HALF, &entry.label, 0xFFFFFFFF, 1);
     }
     let _ = wm.present(id);
 
@@ -438,8 +428,11 @@ pub struct MenuEntry {
 
 fn launch(path: Vec<u8>, term: bool) {
     if term {
-        // TODO: spawn a terminal with `path` as argument.
-        println!("launch: terminal launch not implemented");
+        let pid = fork();
+        if pid == 0 {
+            execve(b"/bin/hvterm", [b"/bin/hvterm".as_ptr(), path.as_ptr(), core::ptr::null()].as_ptr(), core::ptr::null());
+            return;
+        }
         return;
     }
 

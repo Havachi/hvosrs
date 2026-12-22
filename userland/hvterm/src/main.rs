@@ -340,6 +340,34 @@ fn csi_cursor(args: &[u8]) -> (usize, usize) {
 	(row.saturating_sub(1), col.saturating_sub(1))
 }
 
+pub struct TermArgs {
+	command: Vec<u8>,
+}
+
+impl TermArgs {
+	pub const fn empty() -> TermArgs {
+		TermArgs{
+			command: Vec::new(),
+		}
+	}
+}
+
+fn parse_args() -> TermArgs {
+	let mut ag = TermArgs::empty();
+	let mut arg = uhv::args::args_cstr();
+	match arg.next() {
+		Some(a) => match a.to_bytes() {
+			b"-c" => {
+				let cmd = arg.next().unwrap_or_default();
+				ag.command = cmd.to_bytes().to_vec();
+			}
+			_ => {
+			}
+		},
+		None => {}
+	}
+	ag
+}
 
 #[unsafe(no_mangle)]
 extern "Rust" fn main(_: isize, _: *const *const u8) -> i32 {
@@ -359,7 +387,15 @@ extern "Rust" fn main(_: isize, _: *const *const u8) -> i32 {
     ws_buf[0..2].copy_from_slice(&(ROWS as u16).to_le_bytes());
     ws_buf[2..4].copy_from_slice(&(ROWS as u16).to_le_bytes());
     ioctl(master, TIOCSWINSZ, 0, &mut ws_buf);
+	let mut program = Vec::new();
 
+	if let Some(prog) = uhv::args::args_cstr().nth(1) {
+		program.extend_from_slice(prog.to_bytes());
+		program.push(0);
+	} else {
+		program.extend_from_slice(b"/bin/shell");
+		program.push(0);
+	};
     let pid = fork();
     if pid == 0 {
         let slave_path = alloc::format!("/dev/pts/{}\0", index);
@@ -370,7 +406,7 @@ extern "Rust" fn main(_: isize, _: *const *const u8) -> i32 {
         dup2(slave, 2);
         close(slave);
         close(master);
-        execve(b"/bin/shell", core::ptr::null(), core::ptr::null());
+        execve(&program, ([program.as_ptr(), core::ptr::null::<u8>()]).as_ptr(), core::ptr::null());
         exit(1)
     }
 
@@ -380,7 +416,7 @@ extern "Rust" fn main(_: isize, _: *const *const u8) -> i32 {
 
     let Ok(win) = wm.create_window(20, 20,
         COLS as i32 * FONT_W + 2 * PAD, 
-        (ROWS as i32 + 2) * FONT_H + 2 * PAD,
+        (ROWS as i32 + 2) * FONT_H + 2 * PAD + 8,
         b"hvterm",
     ) else { return -1; };
 

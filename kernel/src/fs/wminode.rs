@@ -275,10 +275,15 @@ impl WmInode {
 
 	pub fn push_event(&self, client_id: ClientId, evt: WmEvent) -> Result<(), KernelErrors> {
 		let mut cs = self.clients.lock();
-		cs.iter_mut()
+		let evts = 
+		&mut cs.iter_mut()
 			.find(|c| c.id == client_id)
 			.ok_or(KernelErrors::ESRCH)?
-			.events.push_back(evt);
+			.events;
+		if evts.len() >= 256 {
+			let _ = evts.pop_front();
+		}
+		evts.push_back(evt);
 		Ok(())
 	}
 

@@ -14,6 +14,12 @@ pub fn read(fd: i64, buf: &mut [u8]) -> i64 {
 pub fn read_file(path: &str) -> Result<Vec<u8>, i64> {
 	let fd = open(path.as_bytes(), VfsFileOpenflags::O_RDONLY.bits() as u64);
 	if fd < 0 { return Err(fd); }
+	let result = read_opened_file(fd);
+	close(fd);
+	result
+}
+
+fn read_opened_file(fd: i64) -> Result<Vec<u8>, i64> {
 	let len = lseek(fd, 0, SEEK_END);
 	if len < 0 { return Err(len); }
 	let ret = lseek(fd, 0, SEEK_SET);
@@ -24,10 +30,10 @@ pub fn read_file(path: &str) -> Result<Vec<u8>, i64> {
 	while readd < len {
 		let ret = read(fd, &mut buf[readd as usize..len as usize]);
 		if ret < 0 { return Err(ret); }
-		if ret == 0 {break; }
+		if ret == 0 { break; }
 		readd += ret;
 	}
-	return Ok(buf)
+	Ok(buf)
 }
 
 pub fn write(fd: i64, buf: &[u8]) -> i64 {

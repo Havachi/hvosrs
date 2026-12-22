@@ -6,6 +6,7 @@ use crate::wm::{ClientId, DrawOp};
 
 pub struct ManagedWindow {
 	pub id: u32,
+	pub stack: u32,
 	pub owner: ClientId,
 	pub x: i32,
 	pub y: i32,
@@ -24,6 +25,8 @@ pub struct ManagedWindow {
 	pub surface_type: SurfaceType,
 	pub layer: Layer,
 	pub blur_radius: usize,
+	pub focused: bool,
+	pub close_btn_hovered: bool,
 }
 
 impl ManagedWindow {

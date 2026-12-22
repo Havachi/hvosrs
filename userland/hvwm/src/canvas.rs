@@ -62,6 +62,14 @@ impl Canvas {
 		if x >= self.width || y >= self.height { return; }
 		self.buf[y * self.stride + x] = color;
 	}
+	
+	pub fn blend_put(&mut self, x: i32, y: i32, color: u32) {
+		if x < 0 || y < 0 { return; }
+		let (x,y) = (x as usize, y as usize);
+		if x >= self.width || y >= self.height { return; }
+		let i = y * self.stride + x;
+		self.buf[i] = blend_argb_straight(color, self.buf[i]);
+	}
 
 	pub fn clear(&mut self, color: u32) {
 		if color == 0 {
@@ -89,6 +97,22 @@ impl Canvas {
 
 	pub fn fill_rect_at(&mut self, ox: i32, oy: i32, x: i32, y: i32, w: i32, h: i32, color: u32) {
 		self.fill_rect(ox+x, oy+y, w, h, color);
+	}
+
+	pub fn fill_rect_blend(&mut self, x: i32, y: i32, w: i32, h: i32, color: u32) {
+			if w <= 0 || h <= 0 { return; }
+		let x0 = x.max(0) as usize;
+		let y0 = y.max(0) as usize;
+		let x1 = ((x as i64 + w as i64).min(self.width as i64)).max(0) as usize;
+		let y1 = ((y as i64 + h as i64).min(self.height as i64)).max(0) as usize;
+		if x0 >= x1 || y0 >= y1 { return; }
+		for row in y0..y1 {
+			let start = row * self.stride + x0;
+			let end = row * self.stride + x1;
+			for i in start..end {
+				self.buf[i] = blend_argb_straight(color, self.buf[i]);
+			}
+		}
 	}
 
 	fn draw_glyph(&mut self, bits: &[u8; 8], x: i32, y: i32, color: u32, scale: i32) {
@@ -358,8 +382,13 @@ impl Canvas {
 			if image.read_row(src_y0 + i, &mut row).is_err() {
 				return;
 			}
+
 			let dst_off = (dest_y0 as usize + i) * self.stride + dx0 as usize;
-			self.buf[dst_off..dst_off + len].copy_from_slice(&row[sx0..sx0 + len]);
+			let dst = &mut self.buf[dst_off..dst_off+len];
+			let src = &row[sx0..sx0 + len];
+			for (d, &s) in dst.iter_mut().zip(src.iter()) {
+				*d = blend_argb_straight(s, *d);
+			}
 		}
 	}
 

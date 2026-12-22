@@ -11,7 +11,7 @@ const PADY: i32 = 9;
 const FONTX: i32 = 8;
 const FONTY: i32 = 9;
 const WIN_W: i32 = FONTX*COLS + PADX*2;
-const WIN_H: i32 = FONTY * (ROWS + 2) + PADY * 2;
+const WIN_H: i32 = FONTY * (ROWS + 2) + PADY * 2 + 8;
 
 const KEY_UP: u8 = b'A' | 0x80;
 const KEY_DOWN: u8 = b'B' | 0x80;
@@ -355,7 +355,7 @@ impl TextEditor {
 	}
 
 	pub fn redraw(&mut self) -> Result<(), i64> {
-		self.wm.fill_rect(self.win_id, 0, 0, WIN_W, WIN_H - 16, 0x696969)?;
+		self.wm.fill_rect(self.win_id, 0, 0, WIN_W, WIN_H - 24, 0x696969)?;
 		let rows = buffer_rows(&self.buffer);
 		let (cur_col, cur_row) = cell_of(&rows, self.cursor_b as usize);
 		let sel = selection(self);

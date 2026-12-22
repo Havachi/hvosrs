@@ -167,7 +167,6 @@ impl<R: ChunkReader> BmpDecoder<R> {
 					let g = self.row_bytes[i + 1] as u32;
 					let r = self.row_bytes[i + 2] as u32;
 					let a = self.row_bytes[i + 3] as u32;
-					let a = if a == 255 { 0 } else { a };
 					out_row[x] = (a << 24) | (r << 16) | (g << 8) | b;
 				}
 			}

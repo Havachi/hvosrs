@@ -376,10 +376,10 @@ pub fn sys_ioctl(fd: i32, request: u64, args: u64, user_buf: u64, count: usize) 
 	let Some(file) = mm.fd_table[fd_idx].as_mut() else {
 		return neg(KernelErrors::EBADF);
 	};
-
-	let ret = vfs::ioctl(file, request as u32, args as u32, &mut kbuf);
+	let mut f = file.clone();
 	drop(mm);
 	drop(pt);
+	let ret = vfs::ioctl(&mut f, request as u32, args as u32, &mut kbuf);
 	match ret {
 		Ok(()) => {
 			if count > 0 && copy_to_user(user_buf, &kbuf).is_err() {

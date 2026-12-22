@@ -3,10 +3,11 @@ pub mod image;
 pub use font8x8::font_8x8_glyph;
 use alloc::string::String;
 
-
+pub const DEFAULT_OSPALETTE: OsColorPalette = OsColorPalette::default();
 
 #[derive(Clone, Copy)]
 pub struct Color {
+	a: u8,
 	r: u8,
 	g: u8,
 	b: u8,
@@ -14,21 +15,22 @@ pub struct Color {
 
 impl Color {
 	pub const fn new(r:u8,g:u8,b:u8) -> Self {
-		Self { r, g, b }
+		Self { a:0xFF, r, g, b }
 	}
 	pub const fn from_u32(value: u32) -> Self {
 		Self {
+			a: ((value >> 24) & 0xFF) as u8,
 			r: ((value >> 16) & 0xFF) as u8,
 			g: ((value >> 8) & 0xFF) as u8,
 			b: (value & 0xFF) as u8,
 		}
 	}
-	pub const fn black() -> Self {Self {r:0,g:0,b:0}}
-	pub const fn white() -> Self {Self {r:0xff,g:0xff,b:0xff}}
-	pub const fn red() -> Self {Self {r:0xff,g:0,b:0}}
-	pub const fn green() -> Self {Self {r:0,g:0xff,b:0}}
-	pub const fn blue() -> Self {Self {r:0,g:0,b:0xff}}
-	pub const fn fun() -> Self {Self {r:146,g:131,b:156}}
+	pub const fn black() -> Self	{Self {a:0xFF,	r:0,	g:0,	b:0		}}
+	pub const fn white() -> Self	{Self {a:0xFF,	r:0xff,	g:0xff,	b:0xff	}}
+	pub const fn red() -> Self		{Self {a:0xFF,	r:0xff,	g:0,	b:0		}}
+	pub const fn green() -> Self	{Self {a:0xFF,	r:0,	g:0xff,	b:0		}}
+	pub const fn blue() -> Self		{Self {a:0xFF,	r:0,	g:0,	b:0xff	}}
+	pub const fn fun() -> Self		{Self {a:0xFF,	r:146,	g:131,	b:156	}}
 
 	pub const fn as_u32(&self) -> u32 {
 		(self.r as u32) << 16 | (self.g as u32) << 8 | (self.b as u32)
@@ -37,6 +39,12 @@ impl Color {
 		((alpha as u32) << 24) | self.as_u32()
 	}
 
+	pub const fn as_u32_with_alpha(&self) -> u32 {
+		(self.a as u32) << 24 | self.as_u32()
+	}
+	pub const fn with_alpha_color(self, alpha: u8) -> Self {
+		Self { a: alpha, r: self.r, g: self.g, b: self.b }
+	}
 	const fn div100_round_u16(x: u16) -> u8 {
 		((x + 50) / 100) as u8
 	}
@@ -45,6 +53,7 @@ impl Color {
 		let a = if amount > 100 { 100 } else { amount } as u16;
 		let inv = 100 - a;
 		Self {
+			a: self.a,
 			r: Self::div100_round_u16(self.r as u16 * inv),
 			g: Self::div100_round_u16(self.g as u16 * inv),
 			b: Self::div100_round_u16(self.b as u16 * inv),
@@ -54,6 +63,7 @@ impl Color {
 	pub const fn lighten(&self, amount: u8) -> Self {
 		let a = if amount > 100 { 100 } else { amount } as u16;
 		Self {
+			a: self.a,
 			r: (self.r as u16 + ((255 - self.r as u16) * a) / 100) as u8,
 			g: (self.g as u16 + ((255 - self.g as u16) * a) / 100) as u8,
 			b: (self.b as u16 + ((255 - self.b as u16) * a) / 100) as u8,
@@ -63,6 +73,7 @@ impl Color {
 	pub const fn blend(&self, target: Color, amount: u8) -> Self {
 		let a = if amount > 100 { 100 } else { amount } as i32;
 		Self {
+			a: self.a,
 			r: (self.r as i32 + ((target.r as i32 - self.r as i32) * a) / 100) as u8,
 			g: (self.g as i32 + ((target.g as i32 - self.g as i32) * a) / 100) as u8,
 			b: (self.b as i32 + ((target.b as i32 - self.b as i32) * a) / 100) as u8,
@@ -73,6 +84,7 @@ impl Color {
 		let a = if amount > 100 { 100 } else { amount } as i32;
 		let gray = (self.r as i32 * 30 + self.g as i32 * 59 + self.b as i32 * 11) / 100;
 		Self {
+			a: self.a,
 			r: (gray + ((self.r as i32 - gray) * (100 - a)) / 100) as u8,
 			g: (gray + ((self.g as i32 - gray) * (100 - a)) / 100) as u8,
 			b: (gray + ((self.b as i32 - gray) * (100 - a)) / 100) as u8,
@@ -81,6 +93,7 @@ impl Color {
 
 	pub const fn invert(&self) -> Self {
 		Self {
+			a: self.a,
 			r: 255 - self.r,
 			g: 255 - self.g,
 			b: 255 - self.b,
@@ -93,12 +106,47 @@ impl Color {
 		let g = 128 + ((self.g as i32 - 128) * (100 + a)) / 100;
 		let b = 128 + ((self.b as i32 - 128) * (100 + a)) / 100;
 		Self {
+			a: self.a,
 			r: if r < 0 { 0 } else if r > 255 { 255 } else { r as u8 },
 			g: if g < 0 { 0 } else if g > 255 { 255 } else { g as u8 },
 			b: if b < 0 { 0 } else if b > 255 { 255 } else { b as u8 },
 		}
 	}
 }
+
+///Used to store color for some aspect of the OS GUI
+pub struct OsColorPalette {
+	pub title_focused: Color,
+	pub title_inactive: Color,
+	pub title_text: Color,
+	pub border_focused: Color,
+	pub border_inactive: Color,
+	pub close_hover: Color,
+	pub shadow: Color,
+	pub panel: Color,
+	pub menu: Color,
+	pub menu_row: Color,
+	pub accent: Color,
+}
+
+impl OsColorPalette {
+	const fn default() -> Self {
+		Self {
+			title_focused: Color::from_u32(0xFF2C3034),
+			title_inactive: Color::from_u32(0xE61B1E20),
+			title_text: Color::from_u32(0xFFEFF0F1),
+			border_focused: Color::from_u32(0xFF3DAEE9),
+			border_inactive: Color::from_u32(0xFF1B1E20),
+			close_hover: Color::from_u32(0xFFDA4453),
+			shadow: Color::from_u32(0x66000000),
+			panel: Color::from_u32(0xE61B1E20),
+			menu: Color::from_u32(0xE61B1E20),
+			menu_row: Color::from_u32(0xFF31363B),
+			accent: Color::from_u32(0xFF3DAEE9),
+		}
+	}
+}
+
 pub struct Rect {
 	x: i32,
 	y: i32,
