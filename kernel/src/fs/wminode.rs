@@ -107,21 +107,23 @@ impl Inode for WmInode {
 	fn write_at(self: alloc::sync::Arc<Self>, offset: u64, buf: &[u8]) -> Result<usize, crate::errno::KernelErrors> {
 		let client_id = offset as u32;
 		let req_size = core::mem::size_of::<WmRequest>();
-
-
 		if buf.len() < req_size {
 			return Err(KernelErrors::EINVAL);
 		}
-		let req = unsafe { core::ptr::read_unaligned(buf.as_ptr() as *const WmRequest) };
+		let n = buf.len() / req_size;
 		let mut cs = self.clients.lock();
-
-		cs.iter_mut()
+		let client = cs.iter_mut()
 			.find(|c| c.id == client_id)
-			.ok_or(KernelErrors::EBADF)?
-			.requests
-			.push_back(req);
+			.ok_or(KernelErrors::EBADF)?;
+		for i in 0..n {
+			let off = i * req_size;
+			let req = unsafe {
+				core::ptr::read_unaligned(buf.as_ptr().add(off) as *const WmRequest)
+			};
+			client.requests.push_back(req);
+		}
 
-		Ok(req_size)
+		Ok(n * req_size)
 	}
 
 	fn is_dir(&self) -> bool {
@@ -204,24 +206,19 @@ impl Inode for WmInode {
 					return Err(KernelErrors::EINVAL);
 				}
 				let max = ((buf.len() - 4) / rec_size).min(26);
-				let mut n = 0usize;
-				while n < max {
-					let Some((client_id, req)) = self.pop_request() else {
-						break;
-					};
-					let off = 4 + n * rec_size;
-					buf[off..off+4].copy_from_slice(&client_id.to_le_bytes());
-					unsafe {
-						core::ptr::write_unaligned(
-							buf.as_mut_ptr().add(off + 4) as *mut WmRequest,
-							req
-						);
-					}
-					n+=1;
-				}
-
+				let mut batch = [(0u32, WmRequest::Present { id: 0 }); 26];
+				let mut n = self.pop_request(&mut batch[..max]);
 				if n == 0 {
 					return Err(KernelErrors::EAGAIN);
+				}
+
+				for i in 0..n {
+					let (client_id, req) = batch[i];
+					let off = 4 + i * rec_size;
+					buf[off..off + 4].copy_from_slice(&client_id.to_le_bytes());
+					unsafe {
+						core::ptr::write_unaligned(buf.as_mut_ptr().add(off + 4) as *mut WmRequest, req);
+					}
 				}
 				buf[0..4].copy_from_slice(&(n as u32).to_le_bytes());
 				Ok(())
@@ -301,14 +298,24 @@ impl WmInode {
 		self.closed.lock().push_back(id);
 	}
 
-	pub fn pop_request(&self) -> Option<(ClientId, WmRequest)> {
+	pub fn pop_request(&self, out: &mut [(ClientId, WmRequest)]) -> usize {
 		let mut cs = self.clients.lock();
-		for c in cs.iter_mut() {
-			if let Some(r) = c.requests.pop_front() {
-				return Some((c.id, r));
+		let mut n = 0usize;
+		while n < out.len() {
+			let mut found = false;
+			for c in cs.iter_mut() {
+				if let Some(r) = c.requests.pop_front() {
+					out[n] = (c.id, r);
+					n += 1;
+					found = true;
+					break;
+				}
+			}
+			if !found {
+				break;
 			}
 		}
-		None
+		n
 	}
 
 	pub fn push_event(&self, client_id: ClientId, evt: WmEvent) -> Result<(), KernelErrors> {

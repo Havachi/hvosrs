@@ -8,8 +8,6 @@ const TITLE_BAR_H: i32 = 24;
 const TITLE_PAD_X: i32 = 8;
 pub type ClientId = u32;
 
-const DEFAULT_BACKGROUND_COLOR: u32 = 0x696969;
-
 static CLOSE_ICON: OnceBox<Image> = OnceBox::new();
 
 pub enum DrawOp {
@@ -58,7 +56,6 @@ pub const CURSOR_W: usize = 13;
 pub const CURSOR_H: usize = 23;
 
 impl WindowManager {
-
 	pub fn new(screen_w: i32, screen_h: i32) -> Self {
 		let _ = CLOSE_ICON.get_or_init(|| {
 			alloc::boxed::Box::new(
@@ -398,11 +395,11 @@ impl WindowManager {
 		ordered.sort_unstable_by_key(|w| (w.layer, w.stack));
 
 		for win in ordered {
-			Self::draw_window(canvas, win, None, (self.cursor_x, self.cursor_y));
+			Self::draw_window(canvas, win, None);
 		}
 	}
 
-	fn draw_window(canvas: &mut Canvas, win: &mut ManagedWindow, clip: Option<(i32, i32, i32, i32)>, cursor: (i32, i32)) {
+	fn draw_window(canvas: &mut Canvas, win: &mut ManagedWindow, clip: Option<(i32, i32, i32, i32)>) {
 		let (cx, cy, cw, ch_clip) = clip.unwrap_or((0,0, canvas.width as i32, canvas.height as i32));
 		if win.surface_type == SurfaceType::Normal {
 			let ch = (win.h - TITLE_BAR_H).max(0) as usize;
@@ -412,7 +409,7 @@ impl WindowManager {
 			//2.Titlebar
 			Self::draw_title_bar(canvas, win);
 			//3.close btn
-			Self::draw_close_button(canvas, win, cursor);
+			Self::draw_close_button(canvas, win);
 			//4.client
 			if win.has_alpha {
 				canvas.blit_clipped_alpha(
@@ -463,7 +460,7 @@ impl WindowManager {
 		);
 	}
 
-	fn draw_close_button(canvas: &mut Canvas, win: &mut ManagedWindow, cursor: (i32, i32)) {
+	fn draw_close_button(canvas: &mut Canvas, win: &mut ManagedWindow) {
 		win.close_btn.set_pos((win.x + win.w) - win.close_btn.w(), win.y + (TITLE_BAR_H - win.close_btn.h()) /2);
 		if win.close_btn_hovered {
 			canvas.fill_rect(win.close_btn.x(), win.close_btn.y(), win.close_btn.w(), win.close_btn.h(), DEFAULT_OSPALETTE.close_hover.as_u32_with_alpha());
@@ -713,19 +710,17 @@ impl WindowManager {
 		let old_cy = self.under_y;
 		canvas.write_rect(old_cx, old_cy, self.cursor_w, self.cursor_h, &self.under_cursor);
 
-		let mut extra = [(0i32,0,0,0); 16];
-		let mut n = 0;
+		let mut extra = Vec::new();
 
 		let mut ordered_ref: Vec<&ManagedWindow> = self.windows.iter().collect();
 		ordered_ref.sort_unstable_by_key(|w| (w.layer, w.stack));
 
-		for win in ordered_ref {
-			if win.dirty && n < extra.len() {
-				extra[n] = (win.x, win.y, win.w, win.h);
-				n += 1;
+		for win in &ordered_ref {
+			if win.dirty {
+				extra.push((win.x, win.y, win.w, win.h));
 			}
 		}
-		for &(x,y,w,h) in &extra[..n] {
+		for &(x,y,w,h) in &extra {
 			self.mark_damage(x, y, w, h);
 		}
 
@@ -741,14 +736,27 @@ impl WindowManager {
 		let mut right = dx + dw;
 		let mut bottom = dy + dh;
 
-		let mut ordered: Vec<&mut ManagedWindow> = self.windows.iter_mut().collect();
-		ordered.sort_unstable_by_key(|w| (w.layer, w.stack));
-		for win in ordered {
-			if !rect_overlap(win.x, win.y, win.w, win.h, dx, dy, dw, dh) {
+		let ids: Vec<u32> = {
+			let mut ordered: Vec<&ManagedWindow> = self.windows.iter().collect();
+			ordered.sort_unstable_by_key(|w| (w.layer, w.stack));
+			ordered.iter().map(|w| w.id).collect()
+		};
+		for id in ids {
+			let Some(idx) = self.windows.iter().position(|w| w.id == id) else { continue; };
+			let (wx, wy, ww, wh, dirty) = {
+				let win = &self.windows[idx];
+				(win.x, win.y, win.w, win.h, win.dirty)
+			};
+			if !rect_overlap(wx, wy, ww, wh, dx, dy, dw, dh) {
 				continue;
 			}
-			Self::draw_window(canvas, win, Some((dx, dy, dw, dh)), (self.cursor_x, self.cursor_y));
+			if self.covered_by_higher(idx) {
+				self.windows[idx].dirty = false;
+				continue;
+			}
+			Self::draw_window(canvas, &mut self.windows[idx], Some((dx, dy, dw, dh)));
 		}
+
 		self.place_cursor(canvas);
 
 		let cw = self.cursor_w as i32;
@@ -828,17 +836,29 @@ impl WindowManager {
 		}
 	}
 
+	fn covered_by_higher(&self, idx: usize) -> bool {
+		let win = &self.windows[idx];
+		if win.surface_type != SurfaceType::Normal || win.has_alpha {
+			return false;
+		}
+		let x = win.x;
+		let y = win.y;
+		let w = win.w + 3;
+		let h = win.h + 3;
+		self.windows.iter().any(|other| {
+			other.id != win.id
+				&& other.surface_type == SurfaceType::Normal
+				&& !other.has_alpha
+				&& (other.layer, other.stack) > (win.layer, win.stack)
+				&& rect_contains(other.x, other.y, other.w +3, other.h +3, x, y, w, h)
+		})
+	}
+
 }
 
 fn decode_fixed_str(bytes: &[u8]) -> String {
 	let s = core::str::from_utf8(bytes).unwrap_or("");
 	String::from(s)
-}
-
-fn lighten(c: u32, amount: u32) -> u32 {
-	let (r, g, b) = ((c >> 16) & 0xff, (c >> 8) & 0xff, c & 0xff);
-	let f = |v: u32| (v + (255 - v) * amount / 100).min(255);
-	(f(r) << 16) | (f(g) << 8) | f(b)	
 }
 
 fn draw_text_op(canvas: &mut Canvas, ox: i32, oy: i32, op: &DrawOp) {
@@ -848,7 +868,6 @@ fn draw_text_op(canvas: &mut Canvas, ox: i32, oy: i32, op: &DrawOp) {
 		canvas.draw_str(s, ox + x, oy + y, *color, *scale);
     }
 }
-
 
 fn draw_line_op(canvas: &mut Canvas, ox: i32, oy: i32, op: &DrawOp) {
 	if let DrawOp::DrawLine { x0, y0, x1, y1, w, color } = op {
@@ -866,3 +885,6 @@ fn rect_overlap(ax: i32, ay: i32, aw: i32, ah: i32, bx: i32, by: i32, bw: i32, b
 	ax < bx + bw && ax + aw > bx && ay < by + bh && ay + ah > by
 }
 
+fn rect_contains(ox: i32, oy: i32, ow: i32, oh: i32, ix: i32, iy: i32, iw: i32, ih: i32) -> bool {
+	ox <= ix && oy <= iy && ox + ow >= ix + iw && oy + oh >= iy + ih
+}
