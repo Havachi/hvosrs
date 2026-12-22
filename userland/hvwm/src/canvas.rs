@@ -481,6 +481,76 @@ impl Canvas {
 			}
 		}
 	}
+
+	pub fn blend_alpha_mask(
+		&mut self,
+		dx: i32,
+		dy: i32,
+		mask: &[u32],
+		mw: usize,
+		mh: usize,
+		clip_x: i32,
+		clip_y: i32,
+		clip_w: i32,
+		clip_h: i32,
+	) {
+		if mw == 0 || mh == 0 || clip_w <= 0 || clip_h <= 0 {
+			return;
+		}
+		let x0 = dx.max(clip_x).max(0);
+		let y0 = dy.max(clip_y).max(0);
+		let x1 = (dx + mw as i32).min(clip_x + clip_w).min(self.width as i32);
+		let y1 = (dy + mh as i32).min(clip_y + clip_h).min(self.height as i32);
+		if x0 >= x1 || y0 >= y1 {
+			return;
+		}
+		for sy in y0..y1 {
+			let row = (sy - dy) as usize;
+			for sx in x0..x1 {
+				let col = (sx - dx) as usize;
+				let a = mask[row * mw + col] & 0xFF;
+				if a == 0 {
+					continue;
+				}
+				let i = sy as usize * self.stride + sx as usize;
+				self.buf[i] = blend_argb_straight(a << 24, self.buf[i]);
+			}
+		}
+	}
+
+	pub fn bloc_blur_alpha(mask: &mut [u32], w: usize, h: usize, radius: usize, scratch: &mut Vec<u32>) {
+		if radius == 0 || w == 0 || h == 0 || mask.len() < w * h {
+			return;
+		}
+
+		scratch.resize(w * h, 0);
+		let r = radius as isize;
+		let win_len = (2 * r + 1) as u32;
+		for y in 0..h {
+			for x in 0..w {
+				let mut sum = 0u32;
+				for kx in -r..=r {
+					let sx = x as isize + kx;
+					if sx >= 0 && sx < w as isize {
+						sum += mask[y * w + sx as usize] & 0xFF;
+					}
+				}
+				scratch[y * w + x] = sum / win_len;
+			}
+		}
+		for y in 0..h {
+			for x in 0..w {
+				let mut sum = 0u32;
+				for ky in -r..=r {
+					let sy = y as isize + ky;
+					if sy >= 0 && sy < h as isize {
+						sum += scratch[sy as usize * w + x] & 0xFF;
+					}
+				}
+				mask[y * w + x] = sum / win_len;
+			}
+		}
+	}
 }
 
 #[inline]
@@ -505,5 +575,6 @@ pub fn blend_argb_straight(src: u32, dst: u32) -> u32 {
 	let ag = (ag + ((ag >> 8) & 0x00FF_00FF)) >> 8 & 0x00FF_00FF;
 	(ag << 8) | rb
 }
+
 
 

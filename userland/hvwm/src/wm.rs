@@ -8,6 +8,10 @@ const TITLE_BAR_H: i32 = 24;
 const TITLE_PAD_X: i32 = 8;
 pub type ClientId = u32;
 
+const SHADOW_OFF: i32 = 3;
+const SHADOW_BLUR: i32 = 8;
+
+
 static CLOSE_ICON: OnceBox<Image> = OnceBox::new();
 
 pub enum DrawOp {
@@ -44,6 +48,8 @@ pub struct WindowManager {
 	cursor_hot_y: i32,
 	pub under_cursor: Vec<u32>,
 	next_stack: u32,
+	blur_scratch: Vec<u32>,
+	shadow_mask: Vec<u32>,
 }
 
 struct DragState {
@@ -100,6 +106,8 @@ impl WindowManager {
 			cursor_hot_y,
 			under_cursor: alloc::vec![0; cursor_w * cursor_h],
 			next_stack: 0,
+			blur_scratch: Vec::new(),
+			shadow_mask: Vec::new(),
 		}
 	}
 	
@@ -189,7 +197,7 @@ impl WindowManager {
 						has_alpha: true,
 						surface_type: surface_type,
 						layer: layer,
-						blur_radius: 0,
+						blur_radius: 8,
 						focused: false,
 						close_btn_hovered: false,
 					}
@@ -213,7 +221,7 @@ impl WindowManager {
 						has_alpha: true,
 						surface_type: surface_type,
 						layer: layer,
-						blur_radius: 0,
+						blur_radius: 8,
 						focused: false,
 						close_btn_hovered: false,
 					}
@@ -350,8 +358,9 @@ impl WindowManager {
 			let new_x = dx.clamp(-w / 2, self.screen_w - w / 2);
 			let max_y = (self.screen_h - self.bottom_reserved() - TITLE_BAR_H).max(0);
 			let new_y = dy.clamp(0, max_y);
+			let size = self.window_ref(id).map(|w| (w.w, w.h)).unwrap_or((0,0));
 			let moved = if let Some(win) = self.window_mut(id) {
-				let old = (win.x, win.y, win.w, win.h);
+				let old = (win.x, win.y);
 				win.x = new_x;
 				win.y = new_y;
 				win.dirty = true;
@@ -360,9 +369,11 @@ impl WindowManager {
 				None
 			};
 
-			if let Some((old_x, old_y, w, h)) = moved {
-				self.mark_damage(old_x, old_y, w, h);
-				self.mark_damage(new_x, new_y, w, h);
+			if let Some((old_x, old_y)) = moved {
+				let (dx, dy, dw, dh) = shadow_extent(old_x, old_y, size.0, size.1);
+				self.mark_damage(dx, dy, dw, dh);
+				let (nx, ny, nw, nh) = shadow_extent(new_x, new_y,size.0, size.1);
+				self.mark_damage(nx, ny, nw, nh);
 			}
 		}
 
@@ -393,23 +404,43 @@ impl WindowManager {
 	pub fn compose(&mut self, canvas: &mut Canvas) {
 		let mut ordered: Vec<&mut ManagedWindow> = self.windows.iter_mut().collect();
 		ordered.sort_unstable_by_key(|w| (w.layer, w.stack));
-
+		let mut scratch = core::mem::take(&mut self.blur_scratch);
+		let mut shadow_mask = core::mem::take(&mut self.shadow_mask);
 		for win in ordered {
-			Self::draw_window(canvas, win, None);
+			Self::draw_window(canvas, win, None, &mut scratch, &mut shadow_mask);
 		}
+		self.blur_scratch = scratch;
+		self.shadow_mask = shadow_mask;
 	}
 
-	fn draw_window(canvas: &mut Canvas, win: &mut ManagedWindow, clip: Option<(i32, i32, i32, i32)>) {
+	fn draw_window(canvas: &mut Canvas, win: &mut ManagedWindow, clip: Option<(i32, i32, i32, i32)>, scratch: &mut Vec<u32>, shadow_masks: &mut Vec<u32>) {
 		let (cx, cy, cw, ch_clip) = clip.unwrap_or((0,0, canvas.width as i32, canvas.height as i32));
 		if win.surface_type == SurfaceType::Normal {
 			let ch = (win.h - TITLE_BAR_H).max(0) as usize;
 
 			//1.Shadows
-			canvas.fill_rect_blend(win.x+3, win.y+3, win.w, win.h, DEFAULT_OSPALETTE.shadow.as_u32_with_alpha());
+			let (mx, my, mw, mh) = shadow_extent(win.x, win.y, win.w, win.h);
+			let mw_u = mw.max(0) as usize;
+			let mh_u = mh.max(0) as usize;
+			shadow_masks.clear();
+			shadow_masks.resize(mw_u * mh_u, 0);
+			let peak = (DEFAULT_OSPALETTE.shadow.as_u32_with_alpha() >> 24) & 0xFF;
+			let fill_x0 = SHADOW_BLUR;
+			let fill_y0 = SHADOW_BLUR;
+			let fill_x1 = SHADOW_BLUR + win.w;
+			let fill_y1 = SHADOW_BLUR + win.h;
+			for y in fill_y0.max(0)..fill_y1.min(mh) {
+				let row = y as usize * mw_u;
+				for x in fill_x0.max(0)..fill_x1.min(mw) {
+					shadow_masks[row + x as usize] = peak;
+				}
+			}
+			Canvas::bloc_blur_alpha(shadow_masks, mw_u, mh_u, SHADOW_BLUR as usize, scratch);
+			canvas.blend_alpha_mask(mx, my, shadow_masks, mw_u, mh_u, cx, cy, cw, ch_clip);
 			//2.Titlebar
-			Self::draw_title_bar(canvas, win);
+			Self::draw_title_bar(canvas, win,(cx, cy, cw, ch_clip));
 			//3.close btn
-			Self::draw_close_button(canvas, win);
+			Self::draw_close_button(canvas, win, (cx, cy, cw, ch_clip));
 			//4.client
 			if win.has_alpha {
 				canvas.blit_clipped_alpha(
@@ -424,10 +455,17 @@ impl WindowManager {
 				);
 			}
 			//5.frame
-			Self::draw_frame(canvas, win);
+			Self::draw_frame(canvas, win, (cx, cy, cw, ch_clip));
 
 
 		} else {
+			if win.blur_radius > 0 {
+				canvas.box_blur_region(
+					Rect::new(win.x, win.y, win.w, win.h), 
+					win.blur_radius, 
+					scratch
+				);
+			}
 			if win.has_alpha {
 				canvas.blit_clipped_alpha(
 					win.x, win.y, &win.pixels,
@@ -446,10 +484,11 @@ impl WindowManager {
 		win.dirty = false;
 	}
 
-	fn draw_title_bar(canvas: &mut Canvas, win: &mut ManagedWindow) {
+	fn draw_title_bar(canvas: &mut Canvas, win: &mut ManagedWindow, clip: (i32, i32, i32, i32)) {
 		let tb_color = if win.focused { DEFAULT_OSPALETTE.title_focused } else { DEFAULT_OSPALETTE.title_inactive };
-
-		canvas.fill_rect_blend(win.x, win.y, win.w, TITLE_BAR_H, tb_color.as_u32_with_alpha());
+		if let Some((x,y,w,h)) = clip_rect(win.x, win.y, win.w, TITLE_BAR_H, clip.0, clip.1, clip.2, clip.3) {
+			canvas.fill_rect_blend(x, y, w, h, tb_color.as_u32_with_alpha());
+		}
 		//Window title
 		canvas.draw_str(
 			&win.title,
@@ -460,11 +499,19 @@ impl WindowManager {
 		);
 	}
 
-	fn draw_close_button(canvas: &mut Canvas, win: &mut ManagedWindow) {
+	fn draw_close_button(canvas: &mut Canvas, win: &mut ManagedWindow, clip: (i32, i32, i32, i32)) {
 		win.close_btn.set_pos((win.x + win.w) - win.close_btn.w(), win.y + (TITLE_BAR_H - win.close_btn.h()) /2);
+		let (cx, cy, cw, ch) = clip;
 		if win.close_btn_hovered {
-			canvas.fill_rect(win.close_btn.x(), win.close_btn.y(), win.close_btn.w(), win.close_btn.h(), DEFAULT_OSPALETTE.close_hover.as_u32_with_alpha());
-	
+			if let Some((x,y,w,h)) = clip_rect(
+				win.close_btn.x(),
+				win.close_btn.y(),
+				win.close_btn.w(), 
+				win.close_btn.h(), 
+				clip.0, clip.1, clip.2, clip.3
+			){
+				canvas.fill_rect(x, y, w, h, DEFAULT_OSPALETTE.close_hover.as_u32_with_alpha());
+			}
 		}
 		if let Some(icon) = CLOSE_ICON.get() {
 			let mut row = [0u32; 16];
@@ -480,34 +527,33 @@ impl WindowManager {
 					let src = DEFAULT_OSPALETTE.title_text.with_alpha(a as u8);
 					let dx = win.close_btn.x() + ix as i32;
 					let dy = win.close_btn.y() + iy as i32;
+					if dx < cx || dy < cy || dx >= cx + cw || dy >= cy + ch {
+						continue;
+					}
 					canvas.blend_put(dx, dy, src);
 				}
 			}
 		}
 	}
 
-	fn draw_frame(canvas: &mut Canvas, win: &mut ManagedWindow) {
+	fn draw_frame(canvas: &mut Canvas, win: &mut ManagedWindow, clip: (i32, i32, i32, i32)) {
 		let color = DEFAULT_OSPALETTE.border_inactive;
 		//top
-		canvas.draw_line(
-			&Line::new(win.x, win.y, win.x + win.w-1, win.y)
-			.with_color(color)
-		);
+		if let Some((x, y, w, h)) = clip_rect(win.x, win.y, win.w, 1, clip.0, clip.1, clip.2, clip.3) {
+			canvas.fill_rect(x, y, w, h, color.as_u32_with_alpha());
+		}
 		//left
-		canvas.draw_line(
-			&Line::new(win.x, win.y, win.x, win.y + win.h-1)
-			.with_color(color)
-		);
+		if let Some((x, y, w, h)) = clip_rect(win.x, win.y, 1, win.h, clip.0, clip.1, clip.2, clip.3) {
+			canvas.fill_rect(x, y, w, h, color.as_u32_with_alpha());
+		}
 		//right
-		canvas.draw_line(
-			&Line::new(win.x+win.w-1, win.y, win.x+win.w-1, win.y + win.h-1)
-			.with_color(color)
-		);
+		if let Some((x, y, w, h)) = clip_rect(win.x + win.w - 1, win.y, 1, win.h, clip.0, clip.1, clip.2, clip.3) {
+			canvas.fill_rect(x, y, w, h, color.as_u32_with_alpha());
+		}
 		//bottom
-		canvas.draw_line(
-			&Line::new(win.x, win.y+win.h-1, win.x+win.w-1, win.y + win.h-1)
-			.with_color(color)
-		);
+		if let Some((x, y, w, h)) = clip_rect(win.x, win.y + win.h - 1, win.w, 1, clip.0, clip.1, clip.2, clip.3) {
+			canvas.fill_rect(x, y, w, h, color.as_u32_with_alpha());
+		}
 	}
 
 	pub fn draw_cursor(&self, canvas: &mut Canvas) {
@@ -593,7 +639,11 @@ impl WindowManager {
 
 	fn destroy_window(&mut self, id: u32) {
 		let old = if let Some(win) = self.window_ref(id) {
-			Some((win.x, win.y, win.w, win.h))
+			if win.surface_type == SurfaceType::Normal {
+				Some(shadow_extent(win.x, win.y, win.w, win.h))
+			} else {
+				Some((win.x, win.y, win.w, win.h))
+			}
 		} else {
 			None
 		};
@@ -711,17 +761,31 @@ impl WindowManager {
 		canvas.write_rect(old_cx, old_cy, self.cursor_w, self.cursor_h, &self.under_cursor);
 
 		let mut extra = Vec::new();
+		let mut blurred = Vec::new();
 
 		let mut ordered_ref: Vec<&ManagedWindow> = self.windows.iter().collect();
 		ordered_ref.sort_unstable_by_key(|w| (w.layer, w.stack));
 
 		for win in &ordered_ref {
 			if win.dirty {
-				extra.push((win.x, win.y, win.w, win.h));
+				if win.surface_type == SurfaceType::Normal {
+					extra.push(shadow_extent(win.x, win.y, win.w, win.h));
+				} else {
+					extra.push((win.x, win.y, win.w, win.h));
+				}
+			}
+			if win.blur_radius > 0 {
+				blurred.push((win.x, win.y, win.w, win.h));
 			}
 		}
 		for &(x,y,w,h) in &extra {
 			self.mark_damage(x, y, w, h);
+		}
+
+		for &(x,y,w,h) in &blurred {
+			if rect_overlap(x, y, w, h, self.damage_x, self.damage_y, self.damage_w, self.damage_h) {
+				self.mark_damage(x, y, w, h);
+			}
 		}
 
 		let dx = self.damage_x;
@@ -743,18 +807,29 @@ impl WindowManager {
 		};
 		for id in ids {
 			let Some(idx) = self.windows.iter().position(|w| w.id == id) else { continue; };
-			let (wx, wy, ww, wh, dirty) = {
+			let (wx, wy, ww, wh) = {
 				let win = &self.windows[idx];
-				(win.x, win.y, win.w, win.h, win.dirty)
+				(win.x, win.y, win.w, win.h)
 			};
-			if !rect_overlap(wx, wy, ww, wh, dx, dy, dw, dh) {
+			let (ox, oy, ow, oh) = if self.windows[idx].surface_type == SurfaceType::Normal {
+				shadow_extent(wx, wy, ww, wh)
+			} else {
+				(wx, wy, ww, wh)
+			};
+
+			if !rect_overlap(ox, oy, ow, oh, dx, dy, dw, dh) {
 				continue;
 			}
 			if self.covered_by_higher(idx) {
 				self.windows[idx].dirty = false;
 				continue;
 			}
-			Self::draw_window(canvas, &mut self.windows[idx], Some((dx, dy, dw, dh)));
+			let mut scratch = core::mem::take(&mut self.blur_scratch);
+			let mut shadow_mask = core::mem::take(&mut self.shadow_mask);
+
+			Self::draw_window(canvas, &mut self.windows[idx], Some((dx, dy, dw, dh)), &mut scratch, &mut shadow_mask);
+			self.blur_scratch = scratch;
+			self.shadow_mask = shadow_mask;
 		}
 
 		self.place_cursor(canvas);
@@ -843,14 +918,19 @@ impl WindowManager {
 		}
 		let x = win.x;
 		let y = win.y;
-		let w = win.w + 3;
-		let h = win.h + 3;
+		let w = win.w + SHADOW_OFF + SHADOW_BLUR;
+		let h = win.h + SHADOW_OFF + SHADOW_BLUR;
 		self.windows.iter().any(|other| {
 			other.id != win.id
 				&& other.surface_type == SurfaceType::Normal
 				&& !other.has_alpha
 				&& (other.layer, other.stack) > (win.layer, win.stack)
-				&& rect_contains(other.x, other.y, other.w +3, other.h +3, x, y, w, h)
+				&& rect_contains(
+					other.x, other.y,
+					other.w + SHADOW_OFF + SHADOW_BLUR,
+					other.h + SHADOW_OFF + SHADOW_BLUR,
+					x, y, w, h
+				)
 		})
 	}
 
@@ -887,4 +967,26 @@ fn rect_overlap(ax: i32, ay: i32, aw: i32, ah: i32, bx: i32, by: i32, bw: i32, b
 
 fn rect_contains(ox: i32, oy: i32, ow: i32, oh: i32, ix: i32, iy: i32, iw: i32, ih: i32) -> bool {
 	ox <= ix && oy <= iy && ox + ow >= ix + iw && oy + oh >= iy + ih
+}
+
+fn clip_rect(x: i32, y: i32, w: i32, h: i32, cx: i32, cy: i32, cw: i32, ch: i32) -> Option<(i32, i32, i32, i32)> {
+	let x0 = x.max(cx);
+	let y0 = y.max(cy);
+	let x1 = (x + w).min(cx + cw);
+	let y1 = (y + h).min(cy + ch);
+	if x0 >= x1 || y0 >= y1 {
+		None
+	} else {
+		Some((x0, y0, x1 - x0, y1 - y0))
+	}
+}
+
+fn shadow_extent(x: i32, y: i32, w: i32, h: i32) -> (i32, i32, i32, i32) {
+	let pad = SHADOW_BLUR;
+	(
+		x + SHADOW_OFF - pad,
+		y + SHADOW_OFF - pad,
+		w + pad * 2,
+		h + pad * 2,
+	)
 }
