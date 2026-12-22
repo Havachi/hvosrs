@@ -1,3 +1,5 @@
+use bytemuck::{Pod, Zeroable};
+
 use crate::WindowId;
 
 #[derive(Debug, Clone, Copy)]
@@ -12,6 +14,9 @@ pub enum WmRequest {
 	Present { id: u32 },
 	Blit { id: u32, x: i32, y: i32, w: u32, pixels: [u32; 32] }
 }
+unsafe impl Pod for WmRequest {}
+unsafe impl Zeroable for WmRequest {}
+
 #[derive(Debug, Clone, Copy)]
 #[repr(C)]
 pub enum WmEvent {

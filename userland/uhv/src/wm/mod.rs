@@ -1,4 +1,4 @@
-use alloc::vec;
+use alloc::vec::{self, Vec};
 
 use crate::{VfsFileOpenflags, close, display::FbVarScreenInfo, graphics::{Color, image::{Image, ImageError}}, ioctl::FBIOGET_VSCREENINFO, open, println, protocol::Layer, screen::Screen, wm::protocol::{WmEvent, WmRequest}};
 
@@ -13,6 +13,8 @@ pub const WM_TEXT_LEN: usize = 128;
 #[derive(Debug, Clone)]
 pub struct WmConnection {
 	fd: i64,
+	req_in_buffer: usize,
+	buffer: [u8; 26 * size_of::<WmRequest>()],
 }
 
 impl WmConnection {
@@ -22,13 +24,13 @@ impl WmConnection {
 			(crate::VfsFileOpenflags::O_RDWR | crate::VfsFileOpenflags::O_NONBLOCK).bits() as u64,
 		);
 		if fd < 0 { return Err(fd) }
-		Ok(Self { fd })
+		Ok(Self { fd, req_in_buffer: 0, buffer: [0; 26 * size_of::<WmRequest>()] })
 	}
 
 	pub fn get_screen(_id: ScreenId) -> Result<Screen, i64> {
 		let fd = open(b"/dev/fb0", VfsFileOpenflags::O_RDWR.bits() as u64);
 		if fd < 0 { return Err(fd); }
-		let mut buf = vec![0u8; size_of::<FbVarScreenInfo>()];
+		let mut buf = alloc::vec![0u8; size_of::<FbVarScreenInfo>()];
 		let ret = crate::syscalls::ioctl(fd, FBIOGET_VSCREENINFO as u32, 0, &mut buf[..size_of::<FbVarScreenInfo>()]);
 		if ret < 0 {
 			close(fd);
@@ -48,6 +50,7 @@ impl WmConnection {
 		let n = title.len().min(WM_TITLE_LEN);
 		t[..n].copy_from_slice(&title[..n]);
 		self.send(&WmRequest::CreateWindow { x, y, w, h, title: t, layer: protocol::Layer::Normal, surface_type: protocol::SurfaceType::Normal })?;
+		self.flush()?;
 		loop {
 			match self.recv()? {
 				WmEvent::WindowCreated { id } => {return Ok(id)},
@@ -59,6 +62,7 @@ impl WmConnection {
 	///Create a window with layer parameter
    	pub fn create_desktop(&mut self, x:i32, y:i32, w:i32, h:i32) -> Result<WindowId, i64>{
 		self.send(&WmRequest::CreateWindow { x, y, w, h, title: [0u8;64], layer: Layer::Desktop, surface_type: protocol::SurfaceType::Desktop })?;
+		self.flush()?;
 		loop {
 			match self.recv()? {
 				WmEvent::WindowCreated { id } => {return Ok(id)},
@@ -69,6 +73,7 @@ impl WmConnection {
 
 	pub fn create_panel(&mut self,x:i32, y:i32, w:i32, h:i32) -> Result<WindowId, i64> {
 		self.send(&WmRequest::CreateWindow { x, y, w, h, title: [0u8;64], layer: Layer::Above, surface_type: protocol::SurfaceType::Panel })?;
+		self.flush()?;
 		loop {
 			match self.recv()? {
 				WmEvent::WindowCreated { id } => {return Ok(id)},
@@ -79,6 +84,7 @@ impl WmConnection {
 
 	pub fn create_popup(&mut self,x:i32, y:i32, w:i32, h:i32) -> Result<WindowId, i64> {
 		self.send(&WmRequest::CreateWindow { x, y, w, h, title: [0u8;64], layer: Layer::Active, surface_type: protocol::SurfaceType::Popup })?;
+		self.flush()?;
 		loop {
 			match self.recv()? {
 				WmEvent::WindowCreated { id } => {return Ok(id)},
@@ -184,11 +190,13 @@ impl WmConnection {
 	}
 
     pub fn present(&mut self, win: WindowId) -> Result<(), i64> {
-		self.send(&WmRequest::Present { id: win })
+		self.send(&WmRequest::Present { id: win })?;
+		self.flush()
 	}
 
     pub fn destroy_window(&mut self, win: WindowId) -> Result<(), i64> {
-		self.send(&WmRequest::DestroyWindow { id: win })
+		self.send(&WmRequest::DestroyWindow { id: win })?;
+		self.flush()
 	}
 
     pub fn poll_event(&mut self) -> Result<Option<WmEvent>, i64> {
@@ -213,17 +221,32 @@ impl WmConnection {
 	}
 
 	fn send(&mut self, req: &WmRequest) -> Result<(), i64> {
-		let bytes = unsafe {
-			core::slice::from_raw_parts(
-				req as *const WmRequest as *const u8,
-				size_of::<WmRequest>()
-			)
-		};
+		let need = (self.req_in_buffer + 1) * size_of::<WmRequest>();
+		if need > self.buffer.len() {
+			self.flush()?;
+		}
 
-		let n = crate::write(self.fd, bytes);
-		if n < 0 { return Err(n); }
-		if n as usize != size_of::<WmRequest>() { return Err(-1); }
+		let bytes = bytemuck::bytes_of(req);
+		let off = self.req_in_buffer * size_of::<WmRequest>();
+		self.buffer[off..off + bytes.len()].copy_from_slice(bytes);
+		self.req_in_buffer += 1;
+		if self.req_in_buffer == 26 {
+			self.flush()?;
+		}
 		Ok(()) 
+	}
+
+	fn flush(&mut self) -> Result<(), i64> {
+		if self.req_in_buffer == 0 { return Ok(()); }
+		let total = size_of::<WmRequest>() * self.req_in_buffer;
+		let mut n = 0;
+		while n < total {
+			let ret = crate::write(self.fd, &self.buffer[n..total]);
+			if ret <= 0 { return Err(ret); }
+			n += ret as usize;
+		}
+		self.req_in_buffer = 0;
+		return Ok(());
 	}
 
 	fn recv(&mut self) -> Result<WmEvent, i64> {

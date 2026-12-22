@@ -242,7 +242,6 @@ impl WindowManager {
 				if let Some(win) = self.window_mut(id) {
 					if win.owner == client {
 						win.ops.push(DrawOp::FillRect { x, y, w, h, color });
-						win.dirty = true;
 					}
 				}
 			}
@@ -257,7 +256,6 @@ impl WindowManager {
 							color,
 							scale,
 						});
-						win.dirty = true;
 					}
 				}
 			}
@@ -271,7 +269,6 @@ impl WindowManager {
 				if let Some(win) = self.window_mut(id) {
 					if win.owner == client {
 						win.ops.push(DrawOp::DrawLine { x0, y0, x1, y1, w, color });
-						win.dirty = true;
 					}
 				}
 			}
@@ -279,7 +276,6 @@ impl WindowManager {
 				if let Some(win) = self.window_mut(id) {
 					if win.owner == client {
 						win.ops.push(DrawOp::Plot { x, y, color });
-						win.dirty = true;
 					}
 				}
 			}
@@ -287,7 +283,6 @@ impl WindowManager {
 				if let Some(win) = self.window_mut(id) {
 					if win.owner == client {
 						win.ops.push(DrawOp::Blit { x, y, w, pixels });
-						win.dirty = true;
 					}
 				}
 			}

@@ -67,7 +67,7 @@ extern "Rust" fn main(_: isize, _: *const *const u8) -> i32 {
 	let kbd_fd = open(b"/dev/event0", VfsFileOpenflags::O_NONBLOCK.bits() as u64);
 	let mut canvas = Canvas::new(fb.fb_width, fb.fb_height);
 	let mut wm = WindowManager::new(fb.fb_width as i32, fb.fb_height as i32);
-	let mut req_buf = [0u8; 4 + core::mem::size_of::<WmRequest>()];
+	let mut req_buf = [0u8; 4096];
 	let (mut cx, mut cy) = (fb.fb_width as i32 / 2, fb.fb_height as i32 / 2);
 	let mut left = false;
 	const FRAME_MS: u64 = 16;
@@ -82,11 +82,18 @@ extern "Rust" fn main(_: isize, _: *const *const u8) -> i32 {
 		loop {
 			let r = ioctl(wm_fd, WM_IOCTL_POP_REQUEST, 0, &mut req_buf);
 			if r < 0 {break;}
-			let client = u32::from_le_bytes(req_buf[0..4].try_into().unwrap());
-			let req = unsafe {
-				core::ptr::read_unaligned(req_buf.as_ptr().add(4) as *const WmRequest)
-			};
-			wm.handle_request(client, req, |cid, evt| push_event(wm_fd, cid, &evt));
+			let count = u32::from_le_bytes(req_buf[0..4].try_into().unwrap()) as usize;
+			let rec_size = 4 + core::mem::size_of::<WmRequest>();
+
+			for i in 0..count {
+				let off = 4 + i * rec_size;
+				let client = u32::from_le_bytes(req_buf[off..off + 4].try_into().unwrap());
+				let req = unsafe {
+					core::ptr::read_unaligned(req_buf.as_ptr().add(off + 4) as *const WmRequest)
+				};
+				wm.handle_request(client, req, |cid, evt| push_event(wm_fd, cid, &evt));
+			}
+
 		}
 		poll_closed(wm_fd, &mut wm);
 		let prev_cx = cx;

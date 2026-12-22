@@ -15,16 +15,35 @@ pub const WM_IOCTL_IS_READY: u32 = 0x5703;
 pub const WM_IOCTL_POP_CLOSED: u32 = 0x5704;
 pub static WM_DEVICE: spin::Once<Arc<WmInode>> = spin::Once::new();
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub enum SurfaceType {
+	Normal,
+	Desktop,
+	Panel,
+	Popup
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Layer {
+	Desktop,
+	Normal,
+	Above,
+	Active
+}
+
 #[derive(Debug, Clone, Copy)]
 #[repr(C)]
 pub enum WmRequest {
-	CreateWindow { x: i32, y: i32, w: i32, h: i32, title: [u8; 64]},
+	CreateWindow { x: i32, y: i32, w: i32, h: i32, title: [u8; 64], layer: Layer, surface_type: SurfaceType},
 	DestroyWindow { id: u32 },
 	FillRect { id:u32, x: i32, y: i32, w: i32, h: i32, color: u32},
 	DrawText { id: u32, x: i32, y: i32, text: [u8; 128], color: u32, scale: u32 },
-	DrawLine { id: u32, x0: i32, y0: i32, x1:i32, y1: i32, w: i32, color: u32,  },
-	Present { id: u32 }
+	DrawLine { id: u32, x0: i32, y0: i32, x1:i32, y1: i32, w: u32, color: u32 },
+	Plot { id: u32, x: i32, y: i32, color: u32},
+	Present { id: u32 },
+	Blit { id: u32, x: i32, y: i32, w: u32, pixels: [u32; 32] }
 }
+
 #[derive(Debug, Clone, Copy)]
 #[repr(C)]
 pub enum WmEvent {
@@ -179,13 +198,32 @@ impl Inode for WmInode {
 				if self.wm_claimed() { Ok(()) } else { Err(KernelErrors::EAGAIN) }
 			}
 			WM_IOCTL_POP_REQUEST => {
-				let (client_id, req) = self.pop_request().ok_or(KernelErrors::EAGAIN)?;
-				let total = 4 + core::mem::size_of::<WmRequest>();
-				if buf.len() < total { return Err(KernelErrors::EINVAL); }
-				buf[0..4].copy_from_slice(&client_id.to_le_bytes());
-				unsafe {
-					core::ptr::write_unaligned(buf.as_mut_ptr().add(4) as *mut WmRequest, req);
+				let req_size = core::mem::size_of::<WmRequest>();
+				let rec_size = 4 + req_size;
+				if buf.len() < 4 + rec_size {
+					return Err(KernelErrors::EINVAL);
 				}
+				let max = ((buf.len() - 4) / rec_size).min(26);
+				let mut n = 0usize;
+				while n < max {
+					let Some((client_id, req)) = self.pop_request() else {
+						break;
+					};
+					let off = 4 + n * rec_size;
+					buf[off..off+4].copy_from_slice(&client_id.to_le_bytes());
+					unsafe {
+						core::ptr::write_unaligned(
+							buf.as_mut_ptr().add(off + 4) as *mut WmRequest,
+							req
+						);
+					}
+					n+=1;
+				}
+
+				if n == 0 {
+					return Err(KernelErrors::EAGAIN);
+				}
+				buf[0..4].copy_from_slice(&(n as u32).to_le_bytes());
 				Ok(())
 			}
 			WM_IOCTL_PUSH_EVENT => {
