@@ -1,8 +1,8 @@
 use core::str;
-use alloc::slice;
+use alloc::{slice, vec::Vec};
 use x86_64::{PhysAddr, VirtAddr, registers::{control::Cr3, model_specific::FsBase}, structures::paging::{Page, PageTableFlags, PhysFrame, Size4KiB}};
 use crate::{
-	arch::x86_64::{paging::{map_phys_page, switch_pml4}, syscall::SyscallFrame}, errno::KernelErrors::{self, EAGAIN}, interrupts::PIT_HZ, memory::{PAGE_SIZE, USER_HEAP_RANGE, mmap::{mmap_inner, munmap_inner}, pmm::PhysAllocator}, scheduler::{self, CURRENT_PID, PROCESS_TABLE, add_proc, alloc_fd, block_current, flush_fd_wakes, process::{self, MAX_FD_PER_PROCESS, find_zombie, fork_child_from, get_cwd, has_waitable_child, reap}, schedule, sleep_current, wake_by_blockedby, with_current_process}, syscalls::{
+	arch::x86_64::{paging::{map_phys_page, switch_pml4}, syscall::SyscallFrame}, errno::KernelErrors::{self, EAGAIN}, interrupts::PIT_HZ, memory::{PAGE_SIZE, USER_HEAP_RANGE, mmap::{mmap_inner, munmap_inner}, pmm::PhysAllocator}, scheduler::{self, CURRENT_PID, PROCESS_TABLE, add_proc, alloc_fd, block_current, flush_fd_wakes, process::{self, MAX_FD_PER_PROCESS, ProcessId, find_zombie, fork_child_from, get_cwd, has_waitable_child, reap}, schedule, sleep_current, wake_by_blockedby, with_current_process}, syscalls::{
 		copy_user_args, copy_user_env, user_access::{copy_from_user_into, copy_to_user, copy_user_cstr},
 	}, time::{BOOT_EPOCH, EPOCH, SysTime, Timespec}, vfs::{self, SeekOrigin, file::{AT_FDCWD, VfsFileOpenflags}, get_root_dentry, inode::{Inode, VfsInodeType}, lookup, mkdir, path::{is_absolute, path_basename, path_parent, path_walk}},
 };
@@ -533,6 +533,17 @@ pub fn sys_exit(code: u64) -> ! {
 			ppid = proc.ppid;
 		}
 		drop(pt);
+		process::close_process_fds(current_pid);
+		let children: Vec<ProcessId> = {
+			let pt = PROCESS_TABLE.lock();
+			pt.iter().flatten()
+				.filter(|p| p.ppid == current_pid && p.pid != current_pid)
+				.map(|p| p.pid)
+				.collect()
+		};
+		for child in children {
+			process::kill_tree(child);
+		}
 		scheduler::wake_parent(ppid);
 		schedule();
 		crate::kpanic!("schedule returned after sys_exit (pid={current_pid})");

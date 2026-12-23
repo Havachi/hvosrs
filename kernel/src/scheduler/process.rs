@@ -537,6 +537,48 @@ pub fn reap(pid: ProcessId) {
 	}
 }
 
+pub fn close_process_fds(pid: ProcessId) {
+	let mut closed: Vec<VfsFile> = Vec::new();
+	{
+		let pt = PROCESS_TABLE.lock();
+		let Some(proc) = pt[pid as usize].as_ref() else { return; };
+		if Arc::strong_count(&proc.mm) != 1 {
+			return;
+		}
+		let mut mm = proc.mm.lock();
+		for fd in mm.fd_table.iter_mut() {
+			if let Some(file) = fd.take() {
+				closed.push(file);
+			}
+		}
+	}
+	drop(closed);
+	flush_fd_wakes();
+}
+
+pub fn kill_tree(pid: ProcessId) {
+	let children: Vec<ProcessId> = {
+		let pt = PROCESS_TABLE.lock();
+		pt.iter().flatten()
+			.filter(|p| p.ppid == pid && p.pid != pid)
+			.map(|p| p.pid)
+			.collect()
+	};
+	{
+		let mut pt = PROCESS_TABLE.lock();
+		if let Some(proc) = pt[pid as usize].as_mut() {
+			if proc.state != ProcessState::Dead {
+				proc.state = ProcessState::Dead;
+				proc.exit_code = 0;
+			}
+		}
+	}
+	close_process_fds(pid);
+	for child in children {
+		kill_tree(child);
+	}
+}
+
 /// Kernel stacks live in `KERNEL_DYNAMIC_MEM` at bump-allocated virtual addresses backed by
 /// arbitrary PMM frames. Always translate VA→PA; never assume `phys == virt - DYNAMIC_START`.
 fn free_kernel_stack(kstack_top: u64) {
