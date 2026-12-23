@@ -2,7 +2,7 @@
 #![no_main]
 extern crate alloc;
 
-use alloc::{string::String, vec::Vec};
+use alloc::{string::String, vec::{self, Vec}};
 use uhv::{
     graphics::{Color, DEFAULT_OSPALETTE, Rect, image::load_image}, protocol::WmEvent, screen::Screen, time::fmt_hms_buf, *,
 };
@@ -10,7 +10,6 @@ use uhv::{
 // ---- Constants -------------------------------------------------------------
 
 const TASKBAR_BASE_COLOR: u32 = DEFAULT_OSPALETTE.panel.as_u32_with_alpha();
-const TASKBAR_ALPHA: u8 = 0xB3;
 const TASKBAR_TEXT_COLOR: u32 = 0xFFFF_FFFF;
 const TASKBAR_HEIGHT: i32 = 36;
 const CLOCK_PREF_W: i32 = 8 * CHAR_W + 16;
@@ -25,6 +24,8 @@ const MENU_MIN_H: i32 = MENU_ROW * 4;
 const MENU_TOP_PAD: i32 = 4;
 
 const DT_REG: u8 = 8;
+const TASK_PREF_W: i32 = 120;
+const TASK_MIN_W: i32 = 48;
 
 // ---- Entry point -----------------------------------------------------------
 
@@ -40,7 +41,7 @@ extern "Rust" fn main(_: isize, _: *const *const u8) -> i32 {
         let _ = wm.destroy_window(desktop_id);
         return -1;
     };
-
+    let _ = wm.subscribe_desktop();
     bar.add_item(TaskbarItem::start());
     bar.add_item(TaskbarItem::spacer());
     bar.add_item(TaskbarItem::clock());
@@ -69,6 +70,22 @@ extern "Rust" fn main(_: isize, _: *const *const u8) -> i32 {
                     if !bar.on_click_menu(&mut wm, id, y) {
                         bar.on_click(&mut wm, id, x, y);
                     }
+                }
+                Ok(Some(WmEvent::WindowMapped { id, title })) => {
+                    let n = title.iter().position(|&b| b == 0).unwrap_or(title.len());
+                    bar.add_task(id, title[..n].to_vec());
+                    let _ = bar.draw(&mut wm);
+                    let _ = wm.present(bar.id);
+                }
+                Ok(Some(WmEvent::WindowUnmapped { id })) => {
+                    bar.remove_task(id);
+                    let _ = bar.draw(&mut wm);
+                    let _ = wm.present(bar.id);
+                }
+                Ok(Some(WmEvent::WindowActivated { id })) => {
+                    bar.set_focused_task(id);
+                    let _ = bar.draw(&mut wm);
+                    let _ = wm.present(bar.id);
                 }
                 Ok(Some(_)) => {},
                 Ok(_) => break,
@@ -157,12 +174,24 @@ impl TaskbarItem {
             flex: 0,
         }
     }
+
+    pub fn task(id: WindowId, title: Vec<u8>) -> Self {
+        Self {
+            kind: BarItemKind::Task { id, title, focused: true },
+            rect: Rect::new(0, 0, 0, 0),
+            on_click: Some(activate_task),
+            pref_w: TASK_PREF_W,
+            min_w: TASK_MIN_W,
+            flex: 0,
+        }
+    }
 }
 
 pub enum BarItemKind {
     Start { pressed: bool, menu: Option<WindowId>, entries: Vec<MenuEntry> },
     Spacer,
     Clock,
+    Task { id: WindowId, title: Vec<u8>, focused: bool },
 }
 
 pub struct Taskbar {
@@ -232,14 +261,26 @@ impl Taskbar {
             }
         } else {
             // Over budget: flex items drop to min_w, fixed items absorb the rest.
-            let mut deficit = -free;
+            let mut task_count = 0;
+            let mut reserved = gaps;
             for item in &self.slots {
-                if item.flex > 0 {
-                    widths.push(item.min_w);
-                } else {
-                    let shrink = deficit.min(item.pref_w - item.min_w);
-                    deficit -= shrink;
-                    widths.push(item.pref_w - shrink);
+                match item.kind {
+                    BarItemKind::Task { .. } => task_count += 1,
+                    BarItemKind::Spacer => reserved += item.min_w,
+                    _ => reserved += item.pref_w, 
+                }
+            }
+            let task_w = if task_count == 0 {
+                0
+            } else {
+                ((self.w - reserved) / task_count).clamp(TASK_MIN_W, TASK_PREF_W)
+            };
+
+            for item in &self.slots {
+                match item.kind {
+                    BarItemKind::Task { .. } => widths.push(task_w),
+                    BarItemKind::Spacer => widths.push(item.min_w),
+                    _ => widths.push(item.pref_w),
                 }
             }
         }
@@ -282,6 +323,30 @@ impl Taskbar {
                 BarItemKind::Spacer => {}
                 BarItemKind::Clock => {
                     draw_clock_face(wm, self.id, lx, ly, w, h, base)?;
+                    let mut dt = SysTime {millis:0};
+                    let _ = sys_clock_gettime(0, &mut dt);
+                    let mut timebuf = [0u8;32];
+                    let text = fmt_hms_buf(dt.millis, &mut timebuf);
+                    draw_centered_text(wm, self.id, lx, ly, w, h, text)?;
+                }
+                BarItemKind::Task { title, focused, .. } => {
+                    let bx = lx + 3;
+                    let by = ly + 3;
+                    let bw = w - 4;
+                    let bh = h - 6;
+                    wm.fill_rect(
+                        self.id, bx, by, bw, bh,
+                        DEFAULT_OSPALETTE.title_focused.as_u32_with_alpha()
+                    )?;
+                    if *focused {
+                        wm.fill_rect(
+                            self.id, bx, by + bh - 2, bw, 2,
+                            DEFAULT_OSPALETTE.accent.as_u32_with_alpha()
+                        )?;   
+                    }
+                    let max_chars = (((bw - 8) / CHAR_W).max(0)) as usize;
+                    let label = ellipsize_title(title, max_chars);
+                    draw_centered_text(wm, self.id, lx, ly, w, h, &label)?;
                 }
             }
         }
@@ -328,7 +393,6 @@ impl Taskbar {
         let _ = self.draw(wm);
         let _ = wm.present(self.id);
     }
-
     /// Returns `true` if the click landed on the currently-open start menu.
     pub fn on_click_menu(&mut self, wm: &mut WmConnection, id: WindowId, y: i32) -> bool {
         let Some(slot) = self.slots.iter_mut().find(|slot| {
@@ -357,6 +421,47 @@ impl Taskbar {
         let _ = wm.present(self.id);
         true
     }
+
+    pub fn spacer_index(&self) -> usize {
+        for (i, item) in self.slots.iter().enumerate() {
+            if let BarItemKind::Spacer = item.kind {
+                return i;
+            }
+        }
+        0
+    }
+
+    pub fn add_task(&mut self, id: u32, title: Vec<u8>) {
+        self.slots.insert(self.spacer_index(), TaskbarItem::task(id, title));
+        self.relayout();
+    }
+
+    pub fn remove_task(&mut self, sid: u32) {
+        let idx = self.slots.iter().position(|s| {
+            if let BarItemKind::Task { id, .. } = s.kind {
+                id == sid
+            } else {
+                false
+            }
+        });
+        if let Some(idx) = idx {
+            self.slots.remove(idx);
+            self.relayout();
+        }
+    }
+
+    pub fn set_focused_task(&mut self, sid: u32) {
+        for s in self.slots.iter_mut() {
+            if let BarItemKind::Task { id, title, .. } = &s.kind {
+                s.kind = BarItemKind::Task {
+                    id: *id,
+                    title: title.clone(),
+                    focused: *id == sid
+                };
+            }
+        }
+    }
+
 }
 
 fn draw_clock_face(
@@ -384,6 +489,18 @@ fn draw_centered_text(
     let tx = lx + w / 2 - text.len() as i32 * CHAR_HALF;
     let ty = ly + h / 2 - CHAR_HALF;
     wm.draw_text(win, tx, ty, text, TASKBAR_TEXT_COLOR, 1)
+}
+
+fn ellipsize_title(title: &[u8], max_chars: usize) -> Vec<u8> {
+    if title.len() <= max_chars {
+        return title.to_vec();
+    }
+    if max_chars <= 3 {
+        return alloc::vec![b'.'; max_chars];
+    }
+    let mut out = title[..max_chars - 3].to_vec();
+    out.extend_from_slice(b"...");
+    out
 }
 
 pub fn toggle_start_menu(wm: &mut WmConnection, item: &mut TaskbarItem) {
@@ -416,6 +533,11 @@ pub fn toggle_start_menu(wm: &mut WmConnection, item: &mut TaskbarItem) {
 
     *menu = Some(id);
     *pressed = true;
+}
+
+pub fn activate_task(wm: &mut WmConnection, item: &mut TaskbarItem) {
+    let BarItemKind::Task { id, .. } = item.kind else { return; };
+    let _ = wm.activate_window(id);
 }
 
 // ---- App launcher ----------------------------------------------------------

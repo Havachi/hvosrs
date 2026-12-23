@@ -41,7 +41,9 @@ pub enum WmRequest {
 	DrawLine { id: u32, x0: i32, y0: i32, x1:i32, y1: i32, w: u32, color: u32 },
 	Plot { id: u32, x: i32, y: i32, color: u32},
 	Present { id: u32 },
-	Blit { id: u32, x: i32, y: i32, w: u32, pixels: [u32; 32] }
+	Blit { id: u32, x: i32, y: i32, w: u32, pixels: [u32; 32] },
+	SubscribeDesktop,
+	ActivateWindow { id: u32 },
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -54,6 +56,9 @@ pub enum WmEvent {
 	FocusGained { id: u32 },
 	FocusLost { id: u32 },
 	CloseRequested { id: u32 },
+	WindowMapped { id:u32, title: [u8;64] },
+	WindowUnmapped { id:u32 },
+	WindowActivated { id:u32 },
 }
 
 #[derive(Debug)]

@@ -27,6 +27,7 @@ pub struct WindowManager {
 	windows: Vec<ManagedWindow>,
 	next_window_id: u32,
 	focused: Option<u32>,
+	focus_history: Vec<u32>,
 	drag: Option<DragState>,
 	last_move: Option<(i32, i32)>,
 	prev_left: bool,
@@ -38,7 +39,6 @@ pub struct WindowManager {
 	damage_y: i32,
 	damage_w: i32,
 	damage_h: i32,
-
 	cursor_x: i32,
 	cursor_y: i32,
 	cursor_image: Option<Image>,
@@ -50,6 +50,7 @@ pub struct WindowManager {
 	next_stack: u32,
 	blur_scratch: Vec<u32>,
 	shadow_mask: Vec<u32>,
+	desk_client: Option<ClientId>,
 }
 
 struct DragState {
@@ -86,6 +87,7 @@ impl WindowManager {
 			windows: Vec::new(),
 			next_window_id: 1,
 			focused: None,
+			focus_history: Vec::new(),
 			drag:None,
 			last_move: None,
 			prev_left: false,
@@ -108,6 +110,7 @@ impl WindowManager {
 			next_stack: 0,
 			blur_scratch: Vec::new(),
 			shadow_mask: Vec::new(),
+			desk_client: None,
 		}
 	}
 	
@@ -123,7 +126,7 @@ impl WindowManager {
 	{
 		match req {
 			WmRequest::CreateWindow { x, y, w, h, title, layer , surface_type} => {
-				let title = decode_fixed_str(&title);
+				let title_str = decode_fixed_str(&title);
 				let id = self.next_window_id;
 				self.next_window_id += 1;
 
@@ -137,7 +140,7 @@ impl WindowManager {
 						x,y,
 						w: w.max(50),
 						h: h.max(TITLE_BAR_H + 10),
-						title,
+						title: title_str,
 						color: 0xFF000000,
 						ops: Vec::new(),
 						front: Vec::new(),
@@ -161,7 +164,7 @@ impl WindowManager {
 						x,y,
 						w: w,
 						h: h,
-						title,
+						title: title_str,
 						color: 0xFFa0a0a0,
 						ops: Vec::new(),
 						front: Vec::new(),
@@ -185,7 +188,7 @@ impl WindowManager {
 						x,y,
 						w: w,
 						h: h,
-						title,
+						title: title_str,
 						color: 0x7fa0a0a0,
 						ops: Vec::new(),
 						front: Vec::new(),
@@ -209,7 +212,7 @@ impl WindowManager {
 						x,y,
 						w: w,
 						h: h,
-						title,
+						title: title_str,
 						color: 0xFFa0a0a0,
 						ops: Vec::new(),
 						front: Vec::new(),
@@ -227,20 +230,29 @@ impl WindowManager {
 					}
 				};
 				self.next_stack += 1;
-
 				if layer == Layer::Desktop {
 					self.windows.insert(0, win);
-					reply(client, WmEvent::WindowCreated { id })
 				} else {
 					self.windows.push(win);
 					self.focus(id, client, &mut reply);
-					reply(client, WmEvent::WindowCreated { id })
+				}
+				reply(client, WmEvent::WindowCreated { id });
+				if surface_type == SurfaceType::Normal && self.desk_client.is_some() {
+					let Some(desk) = self.desk_client else { return };
+					let n = title.len().min(64);
+					let mut title_c = [0u8; 64];
+					title_c[..n].copy_from_slice(&title);
+					reply(desk, WmEvent::WindowMapped { id, title: title_c })
 				}
 
 			}
 			WmRequest::DestroyWindow { id } => {
 				if self.owner_of(id) == Some(client) {
-					self.destroy_window(id);
+					let Some(win) = self.window_ref(id) else {return;};
+					if let Some(desk) = self.desk_client && win.surface_type == SurfaceType::Normal {
+						reply(desk, WmEvent::WindowUnmapped { id })
+					}
+					self.destroy_window(id, &mut reply);
 				}
 			}
 			WmRequest::FillRect { id, x, y, w, h, color } => {
@@ -250,8 +262,6 @@ impl WindowManager {
 					}
 				}
 			}
-			
-
 			WmRequest::DrawText { id, x, y, text, color, scale } => {
 				if let Some(win) = self.window_mut(id) {
 					if win.owner == client {
@@ -291,6 +301,32 @@ impl WindowManager {
 					}
 				}
 			}
+			WmRequest::SubscribeDesktop => {
+				self.desk_client = Some(client);
+				for win in &self.windows {
+					if win.surface_type == SurfaceType::Normal {
+						let mut title = [0u8; 64];
+						let bytes = win.title.as_bytes();
+						let n = bytes.len().min(64);
+						title[..n].copy_from_slice(&bytes[..n]);
+						reply(client, WmEvent::WindowMapped { id: win.id, title });
+					}
+				}
+				reply(client, WmEvent::WindowActivated { id: self.focused.unwrap_or(0) })
+			}
+			WmRequest::ActivateWindow { id } => {
+				if self.desk_client != Some(client) {
+					return;
+				}
+				let Some(win) = self.window_ref(id) else { return };
+				if win.surface_type != SurfaceType::Normal {
+					return;
+				}
+				let owner = win.owner;
+				self.raise(id);
+				self.focus(id, owner, &mut reply);
+			}
+
 		}
 	}
 
@@ -341,6 +377,9 @@ impl WindowManager {
 				if let Some(old) = self.focused.take() {
 					if let Some(owner) = self.owner_of(old) {
 						reply(owner, WmEvent::FocusLost { id: old });
+					}
+					if let Some(desk) = self.desk_client {
+						reply(desk, WmEvent::WindowActivated { id: 0 });
 					}
 				}
 			}
@@ -637,7 +676,10 @@ impl WindowManager {
 		self.window_ref(id).map(|w| w.owner)
 	}
 
-	fn destroy_window(&mut self, id: u32) {
+	fn destroy_window<F>(&mut self, id: u32, mut reply: F)
+	where
+		F: FnMut(ClientId, WmEvent)
+	{
 		let old = if let Some(win) = self.window_ref(id) {
 			if win.surface_type == SurfaceType::Normal {
 				Some(shadow_extent(win.x, win.y, win.w, win.h))
@@ -653,7 +695,24 @@ impl WindowManager {
 			self.mark_damage(x, y, w, h);
 		}
 
-		if self.focused == Some(id) { self.focused = None; }
+		self.focus_history.retain(|&prev| prev != id);
+		if self.focused == Some(id) {
+			self.focused = None;
+			while let Some(prev) = self.focus_history.pop() {
+				let Some(win) = self.window_ref(prev) else { continue; };
+				if win.surface_type != SurfaceType::Normal {
+					continue;
+				}
+				let owner = win.owner;
+				self.focus(prev, owner, &mut reply);
+				break;
+			}
+			if self.focused.is_none() {
+				if let Some(desk) = self.desk_client {
+					reply(desk, WmEvent::WindowActivated { id:0 })
+				}
+			}
+		}
 		if self.drag.as_ref().map(|d| d.window_id) == Some(id) { self.drag = None}
 	}
 
@@ -669,6 +728,10 @@ impl WindowManager {
 			if let Some(old_owner) = self.owner_of(old) {
 				reply(old_owner, WmEvent::FocusLost { id:old });
 			}
+			if old != id {
+				self.focus_history.retain(|&prev| prev != old && prev != id);
+				self.focus_history.push(old);
+			}
 		}
 		self.focused = Some(id);
 		if let Some(win) = self.window_mut(id) {
@@ -676,6 +739,9 @@ impl WindowManager {
 			win.dirty = true;
 		}
 		reply(owner, WmEvent::FocusGained { id });
+		if let Some(desk) = self.desk_client {
+			reply(desk, WmEvent::WindowActivated { id })
+		}
 	}
 	
 	fn hit_test(&self, x: i32, y: i32) -> Option<usize> {
@@ -719,7 +785,10 @@ impl WindowManager {
 			&& y < b.y() + b.h()
 	}
 
-	pub fn destroy_client(&mut self, client: ClientId) {
+	pub fn destroy_client<F>(&mut self, client: ClientId, mut reply: F)
+	where 
+		F: FnMut(ClientId, WmEvent),
+	{
 		let ids: Vec<u32> = self
 			.windows
 			.iter()
@@ -727,7 +796,11 @@ impl WindowManager {
 			.map(|w| w.id)
 			.collect();
 		for id in ids {
-			self.destroy_window(id);
+			let Some(win) = self.window_ref(id) else {continue};
+			if let Some(desk) = self.desk_client && win.surface_type == SurfaceType::Normal {
+				reply(desk, WmEvent::WindowUnmapped { id })
+			}
+			self.destroy_window(id, &mut reply);
 		}
 	}
 

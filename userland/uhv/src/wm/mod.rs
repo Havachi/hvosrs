@@ -1,6 +1,5 @@
-use alloc::vec::{self, Vec};
-
-use crate::{VfsFileOpenflags, close, display::FbVarScreenInfo, graphics::{Color, image::{Image, ImageError}}, ioctl::FBIOGET_VSCREENINFO, open, println, protocol::Layer, screen::Screen, wm::protocol::{WmEvent, WmRequest}};
+use alloc::vec::Vec;
+use crate::{VfsFileOpenflags, close, display::FbVarScreenInfo, graphics::{Color, image::{Image, ImageError}}, ioctl::FBIOGET_VSCREENINFO, open, protocol::Layer, screen::Screen, wm::protocol::{WmEvent, WmRequest}};
 
 pub mod protocol;
 pub mod api;
@@ -15,6 +14,7 @@ pub struct WmConnection {
 	fd: i64,
 	req_in_buffer: usize,
 	buffer: [u8; 26 * size_of::<WmRequest>()],
+	pending: Vec<WmEvent>,
 }
 
 impl WmConnection {
@@ -24,7 +24,7 @@ impl WmConnection {
 			(crate::VfsFileOpenflags::O_RDWR | crate::VfsFileOpenflags::O_NONBLOCK).bits() as u64,
 		);
 		if fd < 0 { return Err(fd) }
-		Ok(Self { fd, req_in_buffer: 0, buffer: [0; 26 * size_of::<WmRequest>()] })
+		Ok(Self { fd, req_in_buffer: 0, buffer: [0; 26 * size_of::<WmRequest>()], pending: Vec::new() })
 	}
 
 	pub fn get_screen(_id: ScreenId) -> Result<Screen, i64> {
@@ -54,7 +54,10 @@ impl WmConnection {
 		loop {
 			match self.recv()? {
 				WmEvent::WindowCreated { id } => {return Ok(id)},
-				_ => {continue},
+				other => {
+					self.pending.push(other);
+					continue
+				},
 			}
 		}
 	}
@@ -66,7 +69,10 @@ impl WmConnection {
 		loop {
 			match self.recv()? {
 				WmEvent::WindowCreated { id } => {return Ok(id)},
-				_ => {continue},
+				other => {
+					self.pending.push(other);
+					continue
+				},
 			}
 		}
 	}
@@ -77,7 +83,10 @@ impl WmConnection {
 		loop {
 			match self.recv()? {
 				WmEvent::WindowCreated { id } => {return Ok(id)},
-				_ => {continue},
+				other => {
+					self.pending.push(other);
+					continue
+				},
 			}
 		}
 	}
@@ -88,7 +97,10 @@ impl WmConnection {
 		loop {
 			match self.recv()? {
 				WmEvent::WindowCreated { id } => {return Ok(id)},
-				_ => {continue},
+				other => {
+					self.pending.push(other);
+					continue
+				},
 			}
 		}
 	}
@@ -200,6 +212,9 @@ impl WmConnection {
 	}
 
     pub fn poll_event(&mut self) -> Result<Option<WmEvent>, i64> {
+		if !self.pending.is_empty() {
+			return Ok(Some(self.pending.remove(0)));
+		}
 		let mut buf = [0u8; size_of::<WmEvent>()];
         let n = crate::read(self.fd, &mut buf);
         if n < 0 {
@@ -264,7 +279,14 @@ impl WmConnection {
 			}
 		}
 	}
-
+	pub fn subscribe_desktop(&mut self) -> Result<(), i64> {
+		self.send(&WmRequest::SubscribeDesktop)?;
+		self.flush()
+	}
+	pub fn activate_window(&mut self, id: WindowId) -> Result<(), i64> {
+		self.send(&WmRequest::ActivateWindow { id })?;
+		self.flush()
+	}
 }
 
 impl Drop for WmConnection {

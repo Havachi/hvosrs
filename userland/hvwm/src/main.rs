@@ -136,7 +136,7 @@ fn poll_closed(wm_fd: i64, wm: &mut WindowManager) {
 		if r < 0 {
 			break;
 		}
-		wm.destroy_client(u32::from_le_bytes(buf));
+		wm.destroy_client(u32::from_le_bytes(buf), |cid, evt| push_event(wm_fd, cid, &evt));
 	}
 }
 
